@@ -167,6 +167,7 @@ import {
   toggleCollectionExpandedInScene,
   toMaterialSlot,
   updateActiveScene,
+  resolveInstanceSourceObject,
 } from '../core/project/hierarchy';
 import {
   createDefaultMaterialNodeGraph,
@@ -4041,14 +4042,97 @@ export function useModelerStore() {
     setSelectedObjectIds(new Set());
   }, [workMode]);
 
+  const hasHiddenComponents = useMemo(() => {
+    if (!selectedObject || workMode !== 'edit') return false;
+    const source = resolveInstanceSourceObject(selectedObject, activeObjects);
+    const mesh = EditableMesh.fromJSON(source.mesh);
+    return mesh.hasHiddenComponents();
+  }, [selectedObject, workMode, activeObjects, meshRevision]);
+
+  const hideSelectedEditComponents = useCallback(() => {
+    if (!selectedObject || workMode !== 'edit') return;
+    const sourceObj = resolveInstanceSourceObject(selectedObject, activeObjects);
+    if (selectedComponentIds.size === 0) {
+      showToast('No hay componentes seleccionados para ocultar');
+      return;
+    }
+    pushHistory(makeSnapshot());
+    const mesh = EditableMesh.fromJSON(sourceObj.mesh);
+    const count = mesh.hideComponents(editSelectionMode, selectedComponentIds);
+    if (count === 0) {
+      showToast('No se pudieron ocultar los componentes seleccionados');
+      return;
+    }
+    mesh.clearCustomNormals();
+    const updatedMeshJson = mesh.toJSON();
+    markTimelapseOp('hide_components', 'Ocultar componentes seleccionados');
+    setProject((p) =>
+      updateActiveScene(p, (scene) => ({
+        ...scene,
+        objects: scene.objects.map((o) =>
+          o.id === sourceObj.id ? { ...o, mesh: updatedMeshJson } : o,
+        ),
+      })),
+    );
+    setSelectedComponentIds(new Set());
+    setHasUnsavedChanges(true);
+    setMeshRevision((r) => r + 1);
+    showToast(`Ocultados ${count} elementos`);
+  }, [
+    editSelectionMode,
+    makeSnapshot,
+    markTimelapseOp,
+    pushHistory,
+    selectedComponentIds,
+    selectedObject,
+    activeObjects,
+    showToast,
+    workMode,
+  ]);
+
+  const unhideAllEditComponents = useCallback(() => {
+    if (!selectedObject || workMode !== 'edit') return;
+    const sourceObj = resolveInstanceSourceObject(selectedObject, activeObjects);
+    const mesh = EditableMesh.fromJSON(sourceObj.mesh);
+    if (!mesh.hasHiddenComponents()) {
+      showToast('No hay elementos ocultos');
+      return;
+    }
+    pushHistory(makeSnapshot());
+    const count = mesh.unhideAll();
+    mesh.clearCustomNormals();
+    const updatedMeshJson = mesh.toJSON();
+    markTimelapseOp('unhide_components', 'Mostrar todos los elementos ocultos');
+    setProject((p) =>
+      updateActiveScene(p, (scene) => ({
+        ...scene,
+        objects: scene.objects.map((o) =>
+          o.id === sourceObj.id ? { ...o, mesh: updatedMeshJson } : o,
+        ),
+      })),
+    );
+    setHasUnsavedChanges(true);
+    setMeshRevision((r) => r + 1);
+    showToast(`Restaurados ${count} elementos ocultos`);
+  }, [
+    makeSnapshot,
+    markTimelapseOp,
+    pushHistory,
+    selectedObject,
+    activeObjects,
+    showToast,
+    workMode,
+  ]);
+
   const deleteSelectedEditComponents = useCallback(() => {
     if (!selectedObject || workMode !== 'edit') return;
+    const sourceObj = resolveInstanceSourceObject(selectedObject, activeObjects);
     if (selectedComponentIds.size === 0) {
       showToast('No hay componentes seleccionados');
       return;
     }
     pushHistory(makeSnapshot());
-    const mesh = EditableMesh.fromJSON(selectedObject.mesh);
+    const mesh = EditableMesh.fromJSON(sourceObj.mesh);
     deleteSelectedComponents(mesh, editSelectionMode, selectedComponentIds);
     mesh.clearCustomNormals();
     const updatedMeshJson = mesh.toJSON();
@@ -4057,7 +4141,7 @@ export function useModelerStore() {
       updateActiveScene(p, (scene) => ({
         ...scene,
         objects: scene.objects.map((o) =>
-          o.id === selectedObject.id ? { ...o, mesh: updatedMeshJson } : o,
+          o.id === sourceObj.id ? { ...o, mesh: updatedMeshJson } : o,
         ),
       })),
     );
@@ -4071,6 +4155,7 @@ export function useModelerStore() {
     pushHistory,
     selectedComponentIds,
     selectedObject,
+    activeObjects,
     showToast,
     workMode,
   ]);
@@ -7267,6 +7352,9 @@ export function useModelerStore() {
     selectAllSceneObjects,
     deselectAllSceneObjects,
     deleteSelectedEditComponents,
+    hasHiddenComponents,
+    hideSelectedEditComponents,
+    unhideAllEditComponents,
     executeContextualDelete,
     executeFillSelection,
     executeConnectVertexPath,

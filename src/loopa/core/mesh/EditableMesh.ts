@@ -6,6 +6,7 @@ export interface MeshVertex {
   position: Vec3;
   uv?: Vec2;
   normal?: Vec3;
+  hidden?: boolean;
 }
 
 export interface MeshEdge {
@@ -14,6 +15,7 @@ export interface MeshEdge {
   v1: string;
   bevelWeight?: number;
   isSeam?: boolean;
+  hidden?: boolean;
 }
 
 export interface MeshFace {
@@ -22,6 +24,7 @@ export interface MeshFace {
   uvs?: Vec2[];
   normals?: Vec3[];
   materialId?: string;
+  hidden?: boolean;
 }
 
 export interface SerializedEditableMesh {
@@ -80,6 +83,7 @@ export class EditableMesh {
         ...(v.normal
           ? { normal: [v.normal[0], v.normal[1], v.normal[2]] as Vec3 }
           : {}),
+        ...(v.hidden ? { hidden: true } : {}),
       }));
       this.edges = initial.edges.map((e) => ({
         id: e.id,
@@ -89,6 +93,7 @@ export class EditableMesh {
           ? { bevelWeight: e.bevelWeight }
           : {}),
         ...(e.isSeam ? { isSeam: true } : {}),
+        ...(e.hidden ? { hidden: true } : {}),
       }));
       this.faces = initial.faces.map((f) => ({
         id: f.id,
@@ -102,6 +107,7 @@ export class EditableMesh {
         ...(typeof f.materialId === 'string' && f.materialId
           ? { materialId: f.materialId }
           : {}),
+        ...(f.hidden ? { hidden: true } : {}),
       }));
       this.nextVertexNum = initial.nextVertexNum || this.vertices.length + 1;
       this.nextEdgeNum = initial.nextEdgeNum || this.edges.length + 1;
@@ -123,6 +129,7 @@ export class EditableMesh {
         ...(v.normal
           ? { normal: [v.normal[0], v.normal[1], v.normal[2]] as Vec3 }
           : {}),
+        ...(v.hidden ? { hidden: true } : {}),
       })),
       edges: this.edges.map((e) => ({
         id: e.id,
@@ -132,6 +139,7 @@ export class EditableMesh {
           ? { bevelWeight: e.bevelWeight }
           : {}),
         ...(e.isSeam ? { isSeam: true } : {}),
+        ...(e.hidden ? { hidden: true } : {}),
       })),
       faces: this.faces.map((f) => ({
         id: f.id,
@@ -145,6 +153,7 @@ export class EditableMesh {
         ...(typeof f.materialId === 'string' && f.materialId
           ? { materialId: f.materialId }
           : {}),
+        ...(f.hidden ? { hidden: true } : {}),
       })),
       nextVertexNum: this.nextVertexNum,
       nextEdgeNum: this.nextEdgeNum,
@@ -607,10 +616,146 @@ export class EditableMesh {
     return result;
   }
 
+  public isVertexHidden(vertexId: string): boolean {
+    const v = this.vertexMap.get(vertexId);
+    return !v || Boolean(v.hidden);
+  }
+
+  public isEdgeHidden(edgeId: string): boolean {
+    const e = this.edgeMap.get(edgeId);
+    if (!e) return true;
+    return Boolean(e.hidden || this.isVertexHidden(e.v0) || this.isVertexHidden(e.v1));
+  }
+
+  public isFaceHidden(faceId: string): boolean {
+    const f = this.faceMap.get(faceId);
+    if (!f) return true;
+    if (f.hidden) return true;
+    for (const vid of f.vertexIds) {
+      if (this.isVertexHidden(vid)) return true;
+    }
+    const n = f.vertexIds.length;
+    for (let i = 0; i < n; i++) {
+      const eid = this.findEdgeId(f.vertexIds[i], f.vertexIds[(i + 1) % n]);
+      if (eid && this.edgeMap.get(eid)?.hidden) return true;
+    }
+    return false;
+  }
+
+  public hasHiddenComponents(): boolean {
+    return (
+      this.vertices.some((v) => Boolean(v.hidden)) ||
+      this.edges.some((e) => Boolean(e.hidden)) ||
+      this.faces.some((f) => Boolean(f.hidden))
+    );
+  }
+
+  public hideComponents(
+    mode: 'vertex' | 'edge' | 'face',
+    selectedIds: ReadonlySet<string>,
+  ): number {
+    if (selectedIds.size === 0) return 0;
+    let hiddenCount = 0;
+
+    if (mode === 'vertex') {
+      for (const vid of selectedIds) {
+        const v = this.vertexMap.get(vid);
+        if (v && !v.hidden) {
+          v.hidden = true;
+          hiddenCount++;
+        }
+      }
+      return hiddenCount;
+    }
+
+    if (mode === 'edge') {
+      const touchedVerts = new Set<string>();
+      for (const eid of selectedIds) {
+        const e = this.edgeMap.get(eid);
+        if (e && !e.hidden) {
+          e.hidden = true;
+          hiddenCount++;
+          touchedVerts.add(e.v0);
+          touchedVerts.add(e.v1);
+        }
+      }
+      for (const vid of touchedVerts) {
+        const incEdges = this.getEdgesForVertex(vid);
+        const incFaces = this.getFacesForVertex(vid);
+        const allEdgesHidden =
+          incEdges.length > 0 && incEdges.every((eid) => this.isEdgeHidden(eid));
+        const allFacesHidden = incFaces.every((fid) => this.isFaceHidden(fid));
+        if (allEdgesHidden && allFacesHidden) {
+          const v = this.vertexMap.get(vid);
+          if (v && !v.hidden) v.hidden = true;
+        }
+      }
+      return hiddenCount;
+    }
+
+    // mode === 'face'
+    const touchedEdges = new Set<string>();
+    const touchedVerts = new Set<string>();
+    for (const fid of selectedIds) {
+      const f = this.faceMap.get(fid);
+      if (f && !f.hidden) {
+        f.hidden = true;
+        hiddenCount++;
+        for (const vid of f.vertexIds) touchedVerts.add(vid);
+        for (const eid of this.getEdgesForFace(fid)) touchedEdges.add(eid);
+      }
+    }
+    for (const eid of touchedEdges) {
+      const incFaces = this.getFacesForEdge(eid);
+      if (incFaces.length > 0 && incFaces.every((fid) => this.isFaceHidden(fid))) {
+        const e = this.edgeMap.get(eid);
+        if (e && !e.hidden) e.hidden = true;
+      }
+    }
+    for (const vid of touchedVerts) {
+      const incFaces = this.getFacesForVertex(vid);
+      const incEdges = this.getEdgesForVertex(vid);
+      if (
+        incFaces.length > 0 &&
+        incFaces.every((fid) => this.isFaceHidden(fid)) &&
+        incEdges.every((eid) => this.isEdgeHidden(eid))
+      ) {
+        const v = this.vertexMap.get(vid);
+        if (v && !v.hidden) v.hidden = true;
+      }
+    }
+    return hiddenCount;
+  }
+
+  public unhideAll(): number {
+    let count = 0;
+    for (const v of this.vertices) {
+      if (v.hidden) {
+        delete v.hidden;
+        count++;
+      }
+    }
+    for (const e of this.edges) {
+      if (e.hidden) {
+        delete e.hidden;
+        count++;
+      }
+    }
+    for (const f of this.faces) {
+      if (f.hidden) {
+        delete f.hidden;
+        count++;
+      }
+    }
+    return count;
+  }
+
   public buildTriangulatedData(
     shading: 'flat' | 'smooth' = 'flat',
     defaultMaterialId = '__default__',
+    options?: { includeHidden?: boolean },
   ): TriangulatedMeshData {
+    const includeHidden = Boolean(options?.includeHidden);
     const posArr: number[] = [];
     const normArr: number[] = [];
     const includeUvs = this.hasUVs();
@@ -626,6 +771,7 @@ export class EditableMesh {
     const hasCustomDefault = defaultMaterialId !== '__default__';
 
     for (const face of this.faces) {
+      if (!includeHidden && this.isFaceHidden(face.id)) continue;
       const matId =
         typeof face.materialId === 'string' && face.materialId
           ? face.materialId
@@ -788,6 +934,43 @@ export class EditableMesh {
     if (faceIds.size === 0) return;
     this.faces = this.faces.filter((f) => !faceIds.has(f.id));
     this.rebuildIndices();
+  }
+
+  /**
+   * Deletes the specified faces and cleans up any edges and vertices associated
+   * with those faces that become completely unused afterwards, while preserving
+   * every edge and vertex still referenced by remaining faces or edges.
+   */
+  public deleteFacesWithUnusedGeometry(faceIds: Set<string>): void {
+    if (faceIds.size === 0) return;
+    const candidateEdges = new Set<string>();
+    const candidateVerts = new Set<string>();
+    for (const fid of faceIds) {
+      const face = this.faceMap.get(fid);
+      if (!face) continue;
+      for (const vid of face.vertexIds) {
+        candidateVerts.add(vid);
+      }
+      for (const eid of this.getEdgesForFace(fid)) {
+        candidateEdges.add(eid);
+      }
+    }
+
+    this.faces = this.faces.filter((f) => !faceIds.has(f.id));
+    this.rebuildIndices();
+
+    const orphanEdges = new Set<string>();
+    for (const eid of candidateEdges) {
+      if (this.getFacesForEdge(eid).length === 0) {
+        orphanEdges.add(eid);
+      }
+    }
+    if (orphanEdges.size > 0) {
+      this.deleteEdges(orphanEdges);
+    }
+    if (candidateVerts.size > 0) {
+      this.pruneOrphanVertices(candidateVerts);
+    }
   }
 
   public computeFaceCenter(face: MeshFace): Vec3 {

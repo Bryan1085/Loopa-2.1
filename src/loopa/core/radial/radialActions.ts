@@ -138,7 +138,6 @@ export type RadialActionId =
   | 'mode_edge'
   | 'mode_face'
   | 'select_edge_loop'
-  | 'toggle_multi_select'
   | 'toggle_shift_modifier'
   // Transformación
   | 'tool_select'
@@ -270,7 +269,6 @@ export type RadialIconKey =
   | 'face'
   | 'edge_loop'
   | 'edge_ring'
-  | 'multi_select'
   | 'shift'
   | 'pointer'
   | 'move'
@@ -762,16 +760,6 @@ export const RADIAL_ACTION_LIBRARY: RadialActionDefinition[] = [
     description: 'Selecciona el bucle continuo de aristas a partir de la arista activa',
     category: 'selection',
     icon: 'edge_loop',
-    menuKinds: ['tools'],
-    supportedScopes: ['edit'],
-  },
-  {
-    id: 'toggle_multi_select',
-    label: 'Selección múltiple táctil',
-    shortLabel: 'Múltiple',
-    description: 'Activa o desactiva la acumulación automática por toque',
-    category: 'selection',
-    icon: 'multi_select',
     menuKinds: ['tools'],
     supportedScopes: ['edit'],
   },
@@ -1721,6 +1709,8 @@ export function normalizeRadialSlotList(
     const val = input[i];
     if (val === null) {
       out.push(null);
+    } else if (val === 'toggle_multi_select') {
+      out.push('toggle_shift_modifier');
     } else if (typeof val === 'string' && val in RADIAL_ACTION_MAP) {
       out.push(val as RadialActionId);
     } else {

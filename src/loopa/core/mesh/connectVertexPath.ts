@@ -507,7 +507,7 @@ function findSurfacePath(
   }
 
   // Fast path 2: same face with valid interior chord (0 new vertices!)
-  const startFaces = mesh.getFacesForVertex(vStart);
+  const startFaces = mesh.getFacesForVertex(vStart).filter((fid) => !mesh.isFaceHidden(fid));
   for (const fid of startFaces) {
     const face = mesh.getFace(fid);
     if (!face) continue;
@@ -611,13 +611,14 @@ function findSurfacePath(
     for (const fid of candidateFaceIds) {
       if (hasVisitedFaceOrEdgeInChain(currIdx, fid)) continue;
       const face = mesh.getFace(fid);
-      if (!face || face.vertexIds.length < 3) continue;
+      if (!face || mesh.isFaceHidden(face.id) || face.vertexIds.length < 3) continue;
 
       const k = face.vertexIds.length;
 
       // 1. Transitions to vertices of `face`
       for (let i = 0; i < k; i++) {
         const targetVid = face.vertexIds[i];
+        if (mesh.isVertexHidden(targetVid)) continue;
         if (curr.kind === 'vertex' && targetVid === curr.vertexId) continue;
 
         // If crossing from an edge, avoid jumping back to an endpoint of that same edge
@@ -1103,8 +1104,8 @@ export function connectVertexPathMesh(
     };
   }
 
-  const orderedVertIds = Array.from(selectedIds).filter((id) =>
-    Boolean(sourceMesh.getVertex(id)),
+  const orderedVertIds = Array.from(selectedIds).filter(
+    (id) => Boolean(sourceMesh.getVertex(id)) && !sourceMesh.isVertexHidden(id),
   );
 
   if (orderedVertIds.length < 2) {

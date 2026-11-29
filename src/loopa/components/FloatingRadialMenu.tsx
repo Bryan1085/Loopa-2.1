@@ -714,10 +714,6 @@ export const FloatingRadialMenu: React.FC<FloatingRadialMenuProps> = ({
         active = workMode === 'edit' && editSelectionMode === 'face';
         disabled = activeWorkspace !== 'layout' || workMode !== 'edit';
         break;
-      case 'toggle_multi_select':
-        active = multiSelectTouch;
-        disabled = activeWorkspace !== 'layout' || workMode !== 'edit';
-        break;
       case 'toggle_shift_modifier':
         active = screenShiftActive;
         disabled = activeWorkspace !== 'layout';
@@ -1027,10 +1023,6 @@ export const FloatingRadialMenu: React.FC<FloatingRadialMenuProps> = ({
         break;
       case 'mode_face':
         onChangeEditSelectionMode('face');
-        closeAll();
-        break;
-      case 'toggle_multi_select':
-        onToggleMultiSelectTouch();
         closeAll();
         break;
       case 'toggle_shift_modifier':

@@ -694,6 +694,7 @@ export function loadSettingsLocally(): ModelerSettings {
       xrayEditMode: displayMode === 'xray',
       xrayTransparency: normalizeXrayTransparency(parsed.xrayTransparency),
       showFaceOrientation: Boolean(parsed.showFaceOrientation),
+      multiSelectTouch: false,
       autosaveEnabled:
         typeof parsed.autosaveEnabled === 'boolean'
           ? parsed.autosaveEnabled

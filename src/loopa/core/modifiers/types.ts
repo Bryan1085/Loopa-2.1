@@ -1,6 +1,6 @@
 import { SerializedEditableMesh, Vec3 } from '../mesh/EditableMesh';
 
-export type ModifierType = 'mirror' | 'subdivision' | 'solidify' | 'bevel';
+export type ModifierType = 'mirror' | 'subdivision' | 'solidify' | 'bevel' | 'multires';
 
 export interface MirrorAxisFlags {
   x: boolean;
@@ -45,6 +45,10 @@ export interface BevelModifierParams {
   profile: number;
 }
 
+export interface MultiresModifierParams {
+  mode: 'catmull_clark' | 'simple';
+}
+
 export interface ModifierSlot {
   id: string;
   type: ModifierType | string;
@@ -56,6 +60,7 @@ export interface ModifierSlot {
     | SubdivisionModifierParams
     | SolidifyModifierParams
     | BevelModifierParams
+    | MultiresModifierParams
     | Record<string, unknown>;
 }
 
@@ -108,6 +113,7 @@ export const MODIFIER_LABELS: Record<ModifierType, string> = {
   subdivision: 'Subdivision Surface',
   solidify: 'Solidify (Grosor)',
   bevel: 'Bevel (Bisel)',
+  multires: 'Multires Mesh',
 };
 
 export const TABLET_SUBDIV_MAX_LEVEL: SubdivisionLevel = 3;
@@ -154,6 +160,12 @@ export function createDefaultBevelParams(): BevelModifierParams {
     clampOverlap: true,
     hardenNormals: false,
     profile: 0.5,
+  };
+}
+
+export function createDefaultMultiresParams(): MultiresModifierParams {
+  return {
+    mode: 'catmull_clark',
   };
 }
 
@@ -287,6 +299,15 @@ export function normalizeBevelParams(raw?: unknown): BevelModifierParams {
   };
 }
 
+export function normalizeMultiresParams(raw?: unknown): MultiresModifierParams {
+  const def = createDefaultMultiresParams();
+  if (!raw || typeof raw !== 'object') return def;
+  const r = raw as Partial<MultiresModifierParams>;
+  return {
+    mode: r.mode === 'simple' ? 'simple' : 'catmull_clark',
+  };
+}
+
 export function normalizeModifierSlot(
   raw: unknown,
   fallbackId: string,
@@ -339,6 +360,16 @@ export function normalizeModifierSlot(
       showInViewport,
       expanded,
       params: normalizeBevelParams(r.params),
+    };
+  }
+  if (type === 'multires') {
+    return {
+      id,
+      type: 'multires',
+      enabled,
+      showInViewport,
+      expanded,
+      params: normalizeMultiresParams(r.params),
     };
   }
 

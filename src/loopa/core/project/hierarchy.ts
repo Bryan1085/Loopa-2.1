@@ -1,5 +1,6 @@
 import { sanitizeEcosystemMeta } from '../ecosystem/signatures';
 import * as THREE from 'three';
+import { SerializedEditableMesh } from '../mesh/EditableMesh';
 import { createCubeMesh, createPrimitiveMesh, PRIMITIVE_LABELS } from '../mesh/primitives';
 import { normalizeModifierSlot } from '../modifiers/types';
 import { generateTemplateThumbnailDataUrl } from './thumbnail';
@@ -22,6 +23,147 @@ import {
   SceneObjectData,
   SerializedMultiresData,
 } from './types';
+
+export function createEmptySerializedMesh(): SerializedEditableMesh {
+  return {
+    vertices: [],
+    edges: [],
+    faces: [],
+    nextVertexNum: 1,
+    nextEdgeNum: 1,
+    nextFaceNum: 1,
+  };
+}
+
+export function isObjectInstance(
+  obj: SceneObjectData | null | undefined,
+): boolean {
+  return Boolean(
+    obj &&
+      obj.objectType === 'mesh' &&
+      typeof obj.instanceSourceId === 'string' &&
+      obj.instanceSourceId.length > 0 &&
+      obj.instanceSourceId !== obj.id,
+  );
+}
+
+export function resolveInstanceSourceObject(
+  obj: SceneObjectData,
+  sceneObjects: SceneObjectData[],
+): SceneObjectData {
+  if (!isObjectInstance(obj)) return obj;
+  const byId = new Map<string, SceneObjectData>(
+    sceneObjects.map((item) => [item.id, item]),
+  );
+  let cur: SceneObjectData = obj;
+  const visited = new Set<string>([obj.id]);
+  while (
+    typeof cur.instanceSourceId === 'string' &&
+    cur.instanceSourceId.length > 0 &&
+    !visited.has(cur.instanceSourceId)
+  ) {
+    const parent = byId.get(cur.instanceSourceId);
+    if (!parent || parent.objectType !== 'mesh') break;
+    visited.add(parent.id);
+    cur = parent;
+  }
+  return cur;
+}
+
+export function resolveEffectiveObjectData(
+  obj: SceneObjectData,
+  sceneObjects: SceneObjectData[],
+): SceneObjectData {
+  if (!isObjectInstance(obj)) return obj;
+  const source = resolveInstanceSourceObject(obj, sceneObjects);
+  if (source.id === obj.id) return obj;
+  return {
+    ...obj,
+    mesh: source.mesh,
+    modifiers: source.modifiers,
+    multires: source.multires,
+    shading: source.shading ?? obj.shading,
+    materialId: obj.instanceMaterialOverride ? obj.materialId : source.materialId,
+    material: obj.instanceMaterialOverride ? obj.material : source.material,
+  };
+}
+
+export function getInstanceCountForSource(
+  sourceId: string,
+  sceneObjects: SceneObjectData[],
+): number {
+  let count = 0;
+  for (const obj of sceneObjects) {
+    if (isObjectInstance(obj)) {
+      const root = resolveInstanceSourceObject(obj, sceneObjects);
+      if (root.id === sourceId && obj.id !== sourceId) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
+/**
+ * Removes deleted objects from `objects`. If a source object is deleted while
+ * linked instances survive, promotes the first surviving instance to become the
+ * canonical geometry/modifier/multires owner and repoints any sibling instances.
+ */
+export function promoteInstanceOnSourceDeletion(
+  objects: SceneObjectData[],
+  deletedIds: ReadonlySet<string>,
+): SceneObjectData[] {
+  if (deletedIds.size === 0) return objects;
+  const surviving = objects.filter((o) => !deletedIds.has(o.id));
+  const deletedById = new Map<string, SceneObjectData>();
+  for (const obj of objects) {
+    if (deletedIds.has(obj.id)) {
+      deletedById.set(obj.id, obj);
+    }
+  }
+
+  // Group surviving instances by the deleted canonical source they depend on
+  const promotedMap = new Map<string, SceneObjectData>();
+  const repointMap = new Map<string, string>();
+
+  for (const obj of surviving) {
+    if (!obj.instanceSourceId) continue;
+    if (!deletedIds.has(obj.instanceSourceId)) continue;
+
+    const rootSource = resolveInstanceSourceObject(obj, objects);
+    const sourceData = deletedById.get(rootSource.id) ?? deletedById.get(obj.instanceSourceId);
+    if (!sourceData) continue;
+
+    const existingLeaderId = repointMap.get(sourceData.id);
+    if (!existingLeaderId) {
+      repointMap.set(sourceData.id, obj.id);
+      const keepOverrideMat = Boolean(obj.instanceMaterialOverride);
+      const promoted: SceneObjectData = {
+        ...obj,
+        mesh: sourceData.mesh,
+        modifiers: sourceData.modifiers,
+        shading: sourceData.shading ?? obj.shading,
+        ...(sourceData.multires ? { multires: sourceData.multires } : {}),
+        materialId: keepOverrideMat ? obj.materialId : sourceData.materialId,
+        material: keepOverrideMat ? obj.material : sourceData.material,
+      };
+      delete promoted.instanceSourceId;
+      delete promoted.instanceMaterialOverride;
+      promotedMap.set(obj.id, promoted);
+    } else {
+      promotedMap.set(obj.id, {
+        ...obj,
+        instanceSourceId: existingLeaderId,
+      });
+    }
+  }
+
+  if (promotedMap.size === 0) {
+    return surviving;
+  }
+
+  return surviving.map((obj) => promotedMap.get(obj.id) ?? obj);
+}
 
 export const DEFAULT_MATERIAL_COLOR = '#9aa0a6';
 export const DEFAULT_MATERIAL_METALLIC = 0.08;
@@ -269,9 +411,8 @@ export function syncProjectMaterialsAndObjects(project: ProjectData): ProjectDat
   const defaultMat = materials[0];
   const matById = new Map<string, MaterialAsset>(materials.map((m) => [m.id, m]));
 
-  const nextScenes: SceneData[] = project.scenes.map((scene) => ({
-    ...scene,
-    objects: scene.objects.map((obj) => {
+  const nextScenes: SceneData[] = project.scenes.map((scene) => {
+    const syncedObjects = scene.objects.map((obj) => {
       const shading: ObjectShadingMode = obj.shading === 'smooth' ? 'smooth' : 'flat';
       if (obj.objectType !== 'mesh') {
         return {
@@ -345,8 +486,28 @@ export function syncProjectMaterialsAndObjects(project: ProjectData): ProjectDat
         material: toMaterialSlot(resolved),
         shading,
       };
-    }),
-  }));
+    });
+
+    // Keep linked instances without material override synced to their source's material
+    const finalObjects = syncedObjects.map((obj) => {
+      if (!isObjectInstance(obj) || obj.instanceMaterialOverride) {
+        return obj;
+      }
+      const source = resolveInstanceSourceObject(obj, syncedObjects);
+      if (source.id === obj.id) return obj;
+      return {
+        ...obj,
+        materialId: source.materialId,
+        material: source.material,
+        shading: source.shading ?? obj.shading,
+      };
+    });
+
+    return {
+      ...scene,
+      objects: finalObjects,
+    };
+  });
 
   return {
     ...project,
@@ -844,7 +1005,7 @@ export function normalizeProjectHierarchy(raw: unknown): ProjectData | null {
         ? rs.activeCollectionId
         : fallbackColId;
 
-    const objects: SceneObjectData[] = Array.isArray(rs.objects)
+    const rawNormalizedObjects: SceneObjectData[] = Array.isArray(rs.objects)
       ? rs.objects
           .filter((o): o is SceneObjectData => Boolean(o && typeof o.id === 'string'))
           .map((o) => {
@@ -933,6 +1094,35 @@ export function normalizeProjectHierarchy(raw: unknown): ProjectData | null {
               };
             }
 
+            let normalizedModifiers: ModifierSlot[] = Array.isArray(o.modifiers)
+              ? o.modifiers
+                  .map((mod, mIdx) =>
+                    normalizeModifierSlot(
+                      mod,
+                      createHierarchyId(`mod_${mIdx}`),
+                    ),
+                  )
+                  .filter((m): m is ModifierSlot => m !== null)
+              : [];
+
+            // Backward compatibility: legacy projects with obj.multires but no 'multires' modifier slot
+            if (
+              normalizedMultires &&
+              !normalizedModifiers.some((m) => m.type === 'multires')
+            ) {
+              normalizedModifiers = [
+                {
+                  id: createHierarchyId('mod_multires'),
+                  type: 'multires',
+                  enabled: true,
+                  showInViewport: true,
+                  expanded: true,
+                  params: { mode: normalizedMultires.mode },
+                },
+                ...normalizedModifiers,
+              ];
+            }
+
             return {
               ...o,
               transform: migratedTransform,
@@ -943,22 +1133,43 @@ export function normalizeProjectHierarchy(raw: unknown): ProjectData | null {
                   : fallbackColId,
               visible: typeof o.visible === 'boolean' ? o.visible : true,
               locked: typeof o.locked === 'boolean' ? o.locked : false,
-              modifiers: Array.isArray(o.modifiers)
-                ? o.modifiers
-                    .map((mod, mIdx) =>
-                      normalizeModifierSlot(
-                        mod,
-                        createHierarchyId(`mod_${mIdx}`),
-                      ),
-                    )
-                    .filter((m): m is ModifierSlot => m !== null)
-                : [],
+              modifiers: normalizedModifiers,
               ...(normalizedMultires ? { multires: normalizedMultires } : {}),
               ...(migratedRef ? { referenceImage: migratedRef } : {}),
               ...(normalizedLight ? { light: normalizedLight } : {}),
             };
           })
       : [];
+
+    const objects: SceneObjectData[] = rawNormalizedObjects.map((obj) => {
+      if (
+        obj.objectType !== 'mesh' ||
+        typeof obj.instanceSourceId !== 'string' ||
+        !obj.instanceSourceId ||
+        obj.instanceSourceId === obj.id
+      ) {
+        if ('instanceSourceId' in obj || 'instanceMaterialOverride' in obj) {
+          const { instanceSourceId: _dropSrc, instanceMaterialOverride: _dropMat, ...clean } = obj;
+          return clean;
+        }
+        return obj;
+      }
+
+      const root = resolveInstanceSourceObject(obj, rawNormalizedObjects);
+      if (root.id === obj.id || root.objectType !== 'mesh') {
+        const { instanceSourceId: _dropSrc, instanceMaterialOverride: _dropMat, ...clean } = obj;
+        return clean;
+      }
+
+      const { multires: _dropMultires, ...rest } = obj;
+      return {
+        ...rest,
+        instanceSourceId: root.id,
+        instanceMaterialOverride: Boolean(obj.instanceMaterialOverride),
+        mesh: createEmptySerializedMesh(),
+        modifiers: [],
+      };
+    });
 
     return {
       id: sceneId,
@@ -1318,13 +1529,14 @@ export function deleteCollectionFromScene(
   let nextObjects: SceneObjectData[];
 
   if (resolution.mode === 'delete_objects') {
-    nextObjects = scene.objects.filter((obj) => {
+    const deletedSet = new Set<string>();
+    for (const obj of scene.objects) {
       if (obj.collectionId === collectionId) {
         deletedObjectIds.push(obj.id);
-        return false;
+        deletedSet.add(obj.id);
       }
-      return true;
-    });
+    }
+    nextObjects = promoteInstanceOnSourceDeletion(scene.objects, deletedSet);
   } else {
     // Move objects cleanly by reference without duplicating mesh geometry
     const destId = resolution.targetCollectionId;

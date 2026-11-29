@@ -237,6 +237,10 @@ export interface SceneObjectData {
   multires?: SerializedMultiresData;
   material: MaterialSlot;
   materialId?: string;
+  /** When set, this object is a linked instance sharing geometry from `instanceSourceId` without duplicating vertex/edge/face arrays. */
+  instanceSourceId?: string;
+  /** When true on a linked instance, preserves an independent per-instance material instead of inheriting the source object's primary material. */
+  instanceMaterialOverride?: boolean;
   shading?: ObjectShadingMode;
   modifiers: ModifierSlot[];
   referenceImage?: ReferenceImageData;

@@ -1433,6 +1433,17 @@ export default function App() {
             else store.selectAllEditComponents();
           }
           break;
+        case 'h':
+        case 'KeyH':
+          if (store.workMode === 'edit' && !store.operatorSession && !ctrlHeld) {
+            e.preventDefault();
+            if (altHeld) {
+              store.unhideAllEditComponents();
+            } else {
+              store.hideSelectedEditComponents();
+            }
+          }
+          break;
         case 'delete':
         case 'backspace':
           if (store.workMode === 'edit' && !store.operatorSession) {
@@ -2496,6 +2507,9 @@ export default function App() {
                 })
               }
               onToggleScreenShift={store.toggleScreenShift}
+              onHideSelected={store.hideSelectedEditComponents}
+              onUnhideAll={store.unhideAllEditComponents}
+              hasHiddenComponents={store.hasHiddenComponents}
               onUndo={() => store.undo()}
               onRedo={() => store.redo()}
               onStartOperator={store.startEditOperator}

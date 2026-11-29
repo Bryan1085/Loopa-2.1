@@ -88,7 +88,7 @@ export function deleteSelectedComponents(
   } else if (mode === 'edge') {
     mesh.deleteEdges(selectedIds);
   } else if (mode === 'face') {
-    mesh.deleteFaces(selectedIds);
+    mesh.deleteFacesWithUnusedGeometry(selectedIds);
   }
 }
 
@@ -96,9 +96,19 @@ export function selectAllComponents(
   mesh: EditableMesh,
   mode: EditSelectionMode,
 ): Set<string> {
-  if (mode === 'vertex') return new Set(mesh.vertices.map((v) => v.id));
-  if (mode === 'edge') return new Set(mesh.edges.map((e) => e.id));
-  return new Set(mesh.faces.map((f) => f.id));
+  if (mode === 'vertex') {
+    return new Set(
+      mesh.vertices.filter((v) => !mesh.isVertexHidden(v.id)).map((v) => v.id),
+    );
+  }
+  if (mode === 'edge') {
+    return new Set(
+      mesh.edges.filter((e) => !mesh.isEdgeHidden(e.id)).map((e) => e.id),
+    );
+  }
+  return new Set(
+    mesh.faces.filter((f) => !mesh.isFaceHidden(f.id)).map((f) => f.id),
+  );
 }
 
 /**
@@ -116,7 +126,7 @@ export function selectConnectedComponents(
   const queue: string[] = [];
 
   const enqueueVertex = (vid: string) => {
-    if (!visitedVertices.has(vid) && mesh.getVertex(vid)) {
+    if (!visitedVertices.has(vid) && mesh.getVertex(vid) && !mesh.isVertexHidden(vid)) {
       visitedVertices.add(vid);
       queue.push(vid);
     }
@@ -129,7 +139,7 @@ export function selectConnectedComponents(
   } else if (mode === 'edge') {
     for (const id of selectedIds) {
       const edge = mesh.getEdge(id);
-      if (edge) {
+      if (edge && !mesh.isEdgeHidden(edge.id)) {
         enqueueVertex(edge.v0);
         enqueueVertex(edge.v1);
       }
@@ -137,7 +147,7 @@ export function selectConnectedComponents(
   } else {
     for (const id of selectedIds) {
       const face = mesh.getFace(id);
-      if (face) {
+      if (face && !mesh.isFaceHidden(face.id)) {
         for (const vid of face.vertexIds) {
           enqueueVertex(vid);
         }
@@ -148,11 +158,14 @@ export function selectConnectedComponents(
   while (queue.length > 0) {
     const vid = queue.pop()!;
     for (const neighbor of mesh.getConnectedVertices(vid)) {
-      enqueueVertex(neighbor);
+      const eid = mesh.findEdgeId(vid, neighbor);
+      if (eid && !mesh.isEdgeHidden(eid)) {
+        enqueueVertex(neighbor);
+      }
     }
     for (const fid of mesh.getFacesForVertex(vid)) {
       const face = mesh.getFace(fid);
-      if (face) {
+      if (face && !mesh.isFaceHidden(face.id)) {
         for (const fvid of face.vertexIds) {
           enqueueVertex(fvid);
         }
@@ -167,7 +180,11 @@ export function selectConnectedComponents(
   if (mode === 'edge') {
     const resultEdges = new Set<string>();
     for (const edge of mesh.edges) {
-      if (visitedVertices.has(edge.v0) && visitedVertices.has(edge.v1)) {
+      if (
+        !mesh.isEdgeHidden(edge.id) &&
+        visitedVertices.has(edge.v0) &&
+        visitedVertices.has(edge.v1)
+      ) {
         resultEdges.add(edge.id);
       }
     }
@@ -177,6 +194,7 @@ export function selectConnectedComponents(
   const resultFaces = new Set<string>();
   for (const face of mesh.faces) {
     if (
+      !mesh.isFaceHidden(face.id) &&
       face.vertexIds.length > 0 &&
       face.vertexIds.every((vid) => visitedVertices.has(vid))
     ) {
@@ -211,13 +229,17 @@ export function computeDerivedEditSelection(
 
   if (mode === 'vertex') {
     for (const id of selectedIds) {
-      if (mesh.getVertex(id)) {
+      if (mesh.getVertex(id) && !mesh.isVertexHidden(id)) {
         vertexIds.add(id);
       }
     }
     if (vertexIds.size >= 2) {
       for (const edge of mesh.edges) {
-        if (vertexIds.has(edge.v0) && vertexIds.has(edge.v1)) {
+        if (
+          !mesh.isEdgeHidden(edge.id) &&
+          vertexIds.has(edge.v0) &&
+          vertexIds.has(edge.v1)
+        ) {
           edgeIds.add(edge.id);
         }
       }
@@ -225,6 +247,7 @@ export function computeDerivedEditSelection(
     if (vertexIds.size >= 3) {
       for (const face of mesh.faces) {
         if (
+          !mesh.isFaceHidden(face.id) &&
           face.vertexIds.length >= 3 &&
           face.vertexIds.every((vid) => vertexIds.has(vid))
         ) {
@@ -238,14 +261,15 @@ export function computeDerivedEditSelection(
   if (mode === 'edge') {
     for (const id of selectedIds) {
       const edge = mesh.getEdge(id);
-      if (edge) {
+      if (edge && !mesh.isEdgeHidden(edge.id)) {
         edgeIds.add(edge.id);
-        vertexIds.add(edge.v0);
-        vertexIds.add(edge.v1);
+        if (!mesh.isVertexHidden(edge.v0)) vertexIds.add(edge.v0);
+        if (!mesh.isVertexHidden(edge.v1)) vertexIds.add(edge.v1);
       }
     }
     if (edgeIds.size >= 3) {
       for (const face of mesh.faces) {
+        if (mesh.isFaceHidden(face.id)) continue;
         const n = face.vertexIds.length;
         if (n < 3) continue;
         let allEdgesSelected = true;
@@ -270,15 +294,17 @@ export function computeDerivedEditSelection(
   // mode === 'face'
   for (const id of selectedIds) {
     const face = mesh.getFace(id);
-    if (!face) continue;
+    if (!face || mesh.isFaceHidden(face.id)) continue;
     faceIds.add(face.id);
     for (const vid of face.vertexIds) {
-      if (mesh.getVertex(vid)) {
+      if (mesh.getVertex(vid) && !mesh.isVertexHidden(vid)) {
         vertexIds.add(vid);
       }
     }
     for (const eid of mesh.getEdgesForFace(face.id)) {
-      edgeIds.add(eid);
+      if (!mesh.isEdgeHidden(eid)) {
+        edgeIds.add(eid);
+      }
     }
   }
 

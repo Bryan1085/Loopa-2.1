@@ -1,6 +1,7 @@
 import { SerializedEditableMesh } from '../mesh/EditableMesh';
 import { evaluateMultiresLevel } from '../mesh/multiresolution';
-import { SceneObjectData } from '../project/types';
+import { resolveEffectiveObjectData } from '../project/hierarchy';
+import { SceneObjectData, SerializedMultiresData } from '../project/types';
 import { evaluateBevelModifier } from './bevelModifier';
 import { evaluateMirrorModifier } from './mirrorModifier';
 import { evaluateSolidifyModifier } from './solidifyModifier';
@@ -12,6 +13,7 @@ import {
   ModifierTransformRef,
   normalizeBevelParams,
   normalizeMirrorParams,
+  normalizeMultiresParams,
   normalizeSolidifyParams,
   normalizeSubdivisionParams,
 } from './types';
@@ -53,6 +55,13 @@ export function hasActiveViewportModifiers(modifiers?: ModifierSlot[]): boolean 
   return modifiers.some((m) => m.enabled && m.showInViewport !== false);
 }
 
+export function hasNonMultiresViewportModifiers(modifiers?: ModifierSlot[]): boolean {
+  if (!modifiers || modifiers.length === 0) return false;
+  return modifiers.some(
+    (m) => m.type !== 'multires' && m.enabled && m.showInViewport !== false,
+  );
+}
+
 export function buildTransformRefsFromObjects(
   objects: SceneObjectData[],
 ): ModifierTransformRef[] {
@@ -71,6 +80,7 @@ function buildModifierCacheKey(
   sceneTransformRefs?: ModifierTransformRef[],
   stopAtModifierId?: string,
   isApplying = false,
+  multires?: SerializedMultiresData,
 ): string {
   const baseId = getMeshIdentityId(baseMesh);
   const referencedMirrorIds = new Set<string>();
@@ -123,6 +133,19 @@ function buildModifierCacheKey(
           showInViewport: mod.showInViewport !== false,
           params: normalizeBevelParams(mod.params),
         });
+      } else if (mod.type === 'multires') {
+        activeSpecs.push({
+          id: mod.id,
+          type: mod.type,
+          enabled: true,
+          showInViewport: mod.showInViewport !== false,
+          params: {
+            ...normalizeMultiresParams(mod.params),
+            maxLevel: multires?.maxLevel ?? 0,
+            currentLevel: multires?.currentLevel ?? 0,
+            viewportLevel: multires?.viewportLevel ?? 0,
+          },
+        });
       }
     }
 
@@ -156,6 +179,7 @@ export function evaluateObjectModifiers(
     sceneTransformRefs?: ModifierTransformRef[];
     stopAtModifierId?: string;
     isApplying?: boolean;
+    multires?: SerializedMultiresData;
   } = {},
 ): ModifierEvaluationResult {
   const isApplying = Boolean(options.isApplying);
@@ -176,6 +200,7 @@ export function evaluateObjectModifiers(
     options.sceneTransformRefs,
     options.stopAtModifierId,
     isApplying,
+    options.multires,
   );
   const cached = evaluationCache.get(cacheKey);
   if (cached) {
@@ -259,6 +284,23 @@ export function evaluateObjectModifiers(
           fromCache: false,
         };
       }
+    } else if (mod.type === 'multires') {
+      const outVerts = currentMesh.vertices.length;
+      const outFaces = currentMesh.faces.length;
+      diagnostics[mod.id] = {
+        modifierId: mod.id,
+        type: 'multires',
+        status: 'ok',
+        vertexCount: outVerts,
+        edgeCount: currentMesh.edges.length,
+        faceCount: outFaces,
+        ngonCount: 0,
+        triangleCount: 0,
+        nonManifoldEdges: 0,
+      };
+      if (options.multires && options.multires.maxLevel > 0) {
+        appliedCount++;
+      }
     }
 
     if (isTarget) break;
@@ -341,15 +383,25 @@ export function evaluateObjectsForExport(
   allSceneObjects: SceneObjectData[],
 ): SceneObjectData[] {
   const refs = buildTransformRefsFromObjects(allSceneObjects);
-  return targets.map((obj) => {
+  return targets.map((rawObj) => {
+    const obj = resolveEffectiveObjectData(rawObj, allSceneObjects);
     if (obj.objectType !== 'mesh') return obj;
-    const baseMesh =
-      obj.multires && obj.multires.currentLevel < obj.multires.maxLevel
-        ? evaluateMultiresLevel(obj.multires, obj.multires.maxLevel, obj.shading).toJSON()
-        : obj.mesh;
+    const multiresMod = obj.modifiers?.find((m) => m.type === 'multires');
+    const multiresEnabled = multiresMod ? multiresMod.enabled : true;
 
-    if (!obj.modifiers || obj.modifiers.length === 0) {
-      return baseMesh === obj.mesh ? obj : { ...obj, mesh: baseMesh, multires: undefined };
+    const baseMesh = obj.multires
+      ? multiresEnabled
+        ? obj.multires.currentLevel < obj.multires.maxLevel
+          ? evaluateMultiresLevel(obj.multires, obj.multires.maxLevel, obj.shading).toJSON()
+          : obj.mesh
+        : obj.multires.baseMesh
+      : obj.mesh;
+
+    const exportModifiers = (obj.modifiers ?? []).filter((m) => m.type !== 'multires');
+    if (exportModifiers.length === 0) {
+      return baseMesh === obj.mesh && !obj.multires
+        ? obj
+        : { ...obj, mesh: baseMesh, multires: undefined, modifiers: [] };
     }
     const owner: ModifierTransformRef = {
       id: obj.id,
@@ -357,13 +409,15 @@ export function evaluateObjectsForExport(
       rotation: obj.transform.rotation,
       scale: obj.transform.scale,
     };
-    const res = evaluateObjectModifiers(baseMesh, obj.modifiers, {
+    const res = evaluateObjectModifiers(baseMesh, exportModifiers, {
       ownerTransform: owner,
       sceneTransformRefs: refs,
       isApplying: true,
     });
     if (!res.hasActiveModifiers) {
-      return baseMesh === obj.mesh ? obj : { ...obj, mesh: baseMesh, multires: undefined };
+      return baseMesh === obj.mesh && !obj.multires
+        ? obj
+        : { ...obj, mesh: baseMesh, multires: undefined, modifiers: [] };
     }
     return {
       ...obj,
