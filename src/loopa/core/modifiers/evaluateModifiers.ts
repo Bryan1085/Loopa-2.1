@@ -3,7 +3,9 @@ import { evaluateMultiresLevel } from '../mesh/multiresolution';
 import { resolveEffectiveObjectData } from '../project/hierarchy';
 import { SceneObjectData, SerializedMultiresData } from '../project/types';
 import { evaluateBevelModifier } from './bevelModifier';
+import { evaluateBooleanModifier, normalizeBooleanParams } from './booleanModifier';
 import { evaluateMirrorModifier } from './mirrorModifier';
+import { evaluateRemeshModifier } from './remeshModifier';
 import { evaluateSolidifyModifier } from './solidifyModifier';
 import { evaluateSubdivisionModifier } from './subdivisionModifier';
 import {
@@ -14,6 +16,7 @@ import {
   normalizeBevelParams,
   normalizeMirrorParams,
   normalizeMultiresParams,
+  normalizeRemeshParams,
   normalizeSolidifyParams,
   normalizeSubdivisionParams,
 } from './types';
@@ -146,6 +149,24 @@ function buildModifierCacheKey(
             viewportLevel: multires?.viewportLevel ?? 0,
           },
         });
+      } else if (mod.type === 'boolean') {
+        const bp = normalizeBooleanParams(mod.params);
+        if (bp.targetObjectId) referencedMirrorIds.add(bp.targetObjectId);
+        activeSpecs.push({
+          id: mod.id,
+          type: mod.type,
+          enabled: true,
+          showInViewport: mod.showInViewport !== false,
+          params: bp,
+        });
+      } else if (mod.type === 'remesh') {
+        activeSpecs.push({
+          id: mod.id,
+          type: mod.type,
+          enabled: true,
+          showInViewport: mod.showInViewport !== false,
+          params: normalizeRemeshParams(mod.params),
+        });
       }
     }
 
@@ -177,6 +198,7 @@ export function evaluateObjectModifiers(
   options: {
     ownerTransform?: ModifierTransformRef;
     sceneTransformRefs?: ModifierTransformRef[];
+    sceneObjects?: SceneObjectData[];
     stopAtModifierId?: string;
     isApplying?: boolean;
     multires?: SerializedMultiresData;
@@ -299,6 +321,38 @@ export function evaluateObjectModifiers(
         nonManifoldEdges: 0,
       };
       if (options.multires && options.multires.maxLevel > 0) {
+        appliedCount++;
+      }
+    } else if (mod.type === 'boolean') {
+      const boolParams = normalizeBooleanParams(mod.params);
+      let cutterRef: ModifierTransformRef | undefined = undefined;
+      let cutterMesh: SerializedEditableMesh | null = null;
+      if (boolParams.targetObjectId && options.sceneTransformRefs) {
+        cutterRef = options.sceneTransformRefs.find((r) => r.id === boolParams.targetObjectId);
+      }
+      if (boolParams.targetObjectId && options.sceneObjects) {
+        const cutterObj = options.sceneObjects.find((o) => o.id === boolParams.targetObjectId);
+        if (cutterObj && cutterObj.objectType === 'mesh') {
+          cutterMesh = cutterObj.mesh;
+        }
+      }
+      const res = evaluateBooleanModifier(currentMesh, cutterMesh, mod.params, mod.id, {
+        ownerTransform: options.ownerTransform,
+        cutterTransform: cutterRef,
+        isApplying,
+      });
+      diagnostics[mod.id] = res.diagnostic;
+      if (res.diagnostic.status !== 'error') {
+        currentMesh = res.mesh;
+        appliedCount++;
+      }
+    } else if (mod.type === 'remesh') {
+      const res = evaluateRemeshModifier(currentMesh, mod.params, mod.id, {
+        isApplying,
+      });
+      diagnostics[mod.id] = res.diagnostic;
+      if (res.diagnostic.status !== 'error') {
+        currentMesh = res.mesh;
         appliedCount++;
       }
     }

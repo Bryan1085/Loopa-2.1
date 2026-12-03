@@ -41,6 +41,7 @@ interface LoopaEcosystemLandingProps {
   onOpenSculpt: () => void;
   onOpenMaterials: () => void;
   onOpenUVs: () => void;
+  onOpenNodes: () => void;
   onOpenTimelapse: (proj: ProjectSummary) => void;
   onNotify: (msg: string) => void;
 }
@@ -89,6 +90,7 @@ export function LoopaEcosystemLanding({
   onOpenSculpt,
   onOpenMaterials,
   onOpenUVs,
+  onOpenNodes,
   onOpenTimelapse,
 }: LoopaEcosystemLandingProps) {
   const [selectedTab, setSelectedTab] = useState<'gallery' | 'ecosystem'>('gallery');
@@ -116,6 +118,7 @@ export function LoopaEcosystemLanding({
     sculpt: onOpenSculpt,
     uvs: onOpenUVs,
     materials: onOpenMaterials,
+    nodes: onOpenNodes,
   };
 
   const commitRename = (id: string) => {

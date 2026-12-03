@@ -28,6 +28,7 @@ import {
   PanelTopClose,
   Save,
   Settings,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { EditSelectionMode } from '../core/mesh/operations';
@@ -50,7 +51,7 @@ import {
   XRAY_PRESETS,
 } from './ViewportDisplaySelector';
 
-export type WorkspaceId = 'layout' | 'uv_editing' | 'timelapse' | 'materials';
+export type WorkspaceId = 'layout' | 'uv_editing' | 'timelapse' | 'materials' | 'nodes';
 
 type TopMenuKey = 'file' | 'viewport' | 'suite';
 
@@ -82,6 +83,8 @@ interface TopBarProps {
   projection: CameraProjection;
   showLiner: boolean;
   sceneStats?: SceneStatsInfo;
+  onOpenAiAdvisor?: () => void;
+  pwaInstallButton?: React.ReactNode;
   demoMode?: boolean;
   onReturnToGallery: () => void;
   onCreateProjectModal: () => void;
@@ -172,6 +175,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleLiner,
   onOpenApp,
   activeAppId,
+  onOpenAiAdvisor,
+  pwaInstallButton,
 }) => {
   const [openMenu, setOpenMenu] = useState<{
     key: TopMenuKey;
@@ -446,6 +451,20 @@ export const TopBar: React.FC<TopBarProps> = ({
                 Liner
               </span>
             </button>
+
+            {onOpenAiAdvisor && (
+              <button
+                type="button"
+                onClick={onOpenAiAdvisor}
+                title="LOOPA AI Advisor — Sugerencias de herramientas y flujo con IA"
+                className="min-h-[36px] px-2.5 rounded-md border border-[#5ecd6e]/50 bg-[#162219] hover:bg-[#1e2f23] text-[#5ecd6e] font-semibold text-[11px] flex items-center gap-1.5 transition-colors shadow-sm touch-manipulation"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#fbbf24]" />
+                <span className="hidden sm:inline">AI Advisor</span>
+              </button>
+            )}
+
+            {pwaInstallButton}
           </div>
         </div>
       </header>

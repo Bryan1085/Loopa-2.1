@@ -5196,6 +5196,7 @@ export class ViewportEngine {
       const evalRes = evaluateObjectModifiers(objData.mesh, modifiers, {
         ownerTransform: ownerRef,
         sceneTransformRefs: this.sceneTransformRefs,
+        sceneObjects: Array.from(this.currentObjectsData.values()),
       });
       hasActiveModifiers = evalRes.hasActiveModifiers;
       if (hasActiveModifiers) {

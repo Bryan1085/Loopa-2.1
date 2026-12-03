@@ -27,6 +27,9 @@ import { SculptDualViewportSplit } from './components/SculptDualViewportSplit';
 import { SettingsModal, SettingsTabId } from './components/SettingsModal';
 import { TimelapseModal } from './components/TimelapseModal';
 import { SceneStatsInfo, TopBar, WorkspaceId } from './components/TopBar';
+import { LoopaAiAdvisorModal } from './components/LoopaAiAdvisorModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { LoopaEcosystemLanding } from './components/LoopaEcosystemLanding';
 import { ProjectEcosystemLauncherModal } from './components/ProjectEcosystemLauncherModal';
 import {
@@ -173,6 +176,7 @@ export default function App() {
     useState<ProjectModalMode | null>(null);
   const [settingsModalTab, setSettingsModalTab] =
     useState<SettingsTabId | null>(null);
+  const [aiAdvisorOpen, setAiAdvisorOpen] = useState(false);
   const [timelapseTarget, setTimelapseTarget] = useState<{
     id: string;
     name: string;
@@ -1073,6 +1077,8 @@ export default function App() {
         enterModelerWithResetCamera();
       } else if (appId === 'materials') {
         handleChangeWorkspace('materials');
+      } else if (appId === 'nodes') {
+        handleChangeWorkspace('nodes');
       }
     },
     [activeView, enterModelerWithResetCamera, handleChangeWorkspace, store],
@@ -1847,6 +1853,8 @@ export default function App() {
           onOpenApp={(appId) => {
             void handleShareWithEcosystem(appId);
           }}
+          onOpenAiAdvisor={() => setAiAdvisorOpen(true)}
+          pwaInstallButton={<PWAInstallButton />}
         />
       )}
 
@@ -2601,6 +2609,7 @@ export default function App() {
           onOpenSculpt={() => handleLaunchAppFromEcosystem('sculpt')}
           onOpenMaterials={() => handleLaunchAppFromEcosystem('materials')}
           onOpenUVs={() => handleLaunchAppFromEcosystem('uvs')}
+          onOpenNodes={() => handleLaunchAppFromEcosystem('nodes')}
           onOpenTimelapse={(proj) => {
             setTimelapseTarget({ id: proj.id, name: proj.name });
           }}
@@ -2824,12 +2833,23 @@ export default function App() {
         />
       )}
 
+      <LoopaAiAdvisorModal
+        isOpen={aiAdvisorOpen}
+        onClose={() => setAiAdvisorOpen(false)}
+        selectedObject={store.selectedObject}
+        workMode={store.workMode}
+        activeAppId={activeAppId}
+        sceneObjects={store.renderedObjects}
+      />
+
       <ProjectEcosystemLauncherModal
         project={launcherProject}
         isOpen={Boolean(launcherProject)}
         onClose={() => setLauncherProject(null)}
         onLaunchApp={handleLaunchAppFromEcosystem}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

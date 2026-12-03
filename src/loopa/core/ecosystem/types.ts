@@ -4,7 +4,7 @@
  */
 
 /** The four specialised LOOPA apps that can open a project. */
-export type LoopaAppId = 'modeler' | 'sculpt' | 'uvs' | 'materials';
+export type LoopaAppId = 'modeler' | 'sculpt' | 'uvs' | 'materials' | 'nodes';
 
 /**
  * Areas of project data. Each app may only modify the areas it owns.

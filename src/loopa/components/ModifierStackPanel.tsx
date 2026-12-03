@@ -29,9 +29,12 @@ import {
   TABLET_SUBDIV_FACE_BUDGET,
   normalizeBevelParams,
   normalizeMirrorParams,
+  normalizeMultiresParams,
+  normalizeRemeshParams,
   normalizeSolidifyParams,
   normalizeSubdivisionParams,
 } from '../core/modifiers/types';
+import { normalizeBooleanParams } from '../core/modifiers/booleanModifier';
 import { isEditableMeshObject } from '../core/project/hierarchy';
 import { MultiresSubdivisionMode, SceneObjectData } from '../core/project/types';
 import type { GeometryOperationResourceEstimate } from '../core/mesh/resourceManager';
@@ -95,6 +98,12 @@ function getModifierIcon(type: ModifierType | string) {
       return <Layers className="w-3.5 h-3.5 text-[#34d399] shrink-0" />;
     case 'bevel':
       return <Hexagon className="w-3.5 h-3.5 text-[#a78bfa] shrink-0" />;
+    case 'multires':
+      return <Sparkles className="w-3.5 h-3.5 text-[#fbbf24] shrink-0" />;
+    case 'boolean':
+      return <Hexagon className="w-3.5 h-3.5 text-[#f43f5e] shrink-0" />;
+    case 'remesh':
+      return <Hexagon className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />;
     case 'subdivision':
     default:
       return <Sparkles className="w-3.5 h-3.5 text-[#5ecd6e] shrink-0" />;
@@ -111,6 +120,12 @@ function getModifierShortTitle(type: ModifierType | string): string {
       return 'Solidify';
     case 'bevel':
       return 'Bevel';
+    case 'multires':
+      return 'Multiresolución';
+    case 'boolean':
+      return 'Boolean';
+    case 'remesh':
+      return 'Remesh';
     default:
       return type;
   }
@@ -332,6 +347,51 @@ export const ModifierStackPanel: React.FC<ModifierStackPanelProps> = ({
                 </div>
                 <div className="text-[10px] text-[#8e95a2]">
                   Catmull-Clark optimizado para tablet (0–3)
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectAddType('multires')}
+              className="w-full px-3 py-2.5 text-left hover:bg-[#1e2330] flex items-center gap-2.5 transition-colors"
+            >
+              <Sparkles className="w-4 h-4 text-[#fbbf24] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#e4e6eb]">
+                  {MODIFIER_LABELS.multires}
+                </div>
+                <div className="text-[10px] text-[#8e95a2]">
+                  Esculpido progresivo y niveles de detalle multinivel
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectAddType('boolean')}
+              className="w-full px-3 py-2.5 text-left hover:bg-[#1e2330] flex items-center gap-2.5 transition-colors"
+            >
+              <Hexagon className="w-4 h-4 text-[#f43f5e] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#e4e6eb]">
+                  {MODIFIER_LABELS.boolean}
+                </div>
+                <div className="text-[10px] text-[#8e95a2]">
+                  Operaciones CSG (Unión, Diferencia, Intersección)
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectAddType('remesh')}
+              className="w-full px-3 py-2.5 text-left hover:bg-[#1e2330] flex items-center gap-2.5 transition-colors"
+            >
+              <Hexagon className="w-4 h-4 text-[#38bdf8] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#e4e6eb]">
+                  {MODIFIER_LABELS.remesh}
+                </div>
+                <div className="text-[10px] text-[#8e95a2]">
+                  Limpieza topológica en malla de cuadros uniformes (Quads)
                 </div>
               </div>
             </button>
@@ -616,6 +676,12 @@ export const ModifierStackPanel: React.FC<ModifierStackPanelProps> = ({
                 : null;
             const bevelParams =
               mod.type === 'bevel' ? normalizeBevelParams(mod.params) : null;
+            const booleanParams =
+              mod.type === 'boolean' ? normalizeBooleanParams(mod.params) : null;
+            const multiresParams =
+              mod.type === 'multires' ? normalizeMultiresParams(mod.params) : null;
+            const remeshParams =
+              mod.type === 'remesh' ? normalizeRemeshParams(mod.params) : null;
 
             return (
               <div
@@ -1651,6 +1717,116 @@ export const ModifierStackPanel: React.FC<ModifierStackPanelProps> = ({
                           </div>
                         </div>
                       </>
+                    )}
+
+                    {booleanParams && (
+                      <div className="space-y-2">
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-medium text-[#9ca3af]">Operación Booleana</div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(['difference', 'union', 'intersection'] as const).map((op) => {
+                              const active = booleanParams.operation === op;
+                              return (
+                                <button
+                                  key={op}
+                                  type="button"
+                                  disabled={!canModify}
+                                  onClick={() =>
+                                    onUpdateModifier(selectedObject.id, mod.id, {
+                                      params: { ...booleanParams, operation: op },
+                                    })
+                                  }
+                                  className={`h-8 rounded text-[11px] font-semibold uppercase border transition-colors ${
+                                    active
+                                      ? 'bg-[#3b1c24] border-[#f43f5e] text-[#fda4af]'
+                                      : 'bg-[#101216] border-[#292d38] text-[#9ca3af] hover:text-white'
+                                  }`}
+                                >
+                                  {op === 'difference' ? 'Diferencia' : op === 'union' ? 'Unión' : 'Intersección'}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-medium text-[#9ca3af]">Objeto Cortador (Cutter)</label>
+                          <select
+                            disabled={!canModify}
+                            value={booleanParams.targetObjectId ?? ''}
+                            onChange={(e) =>
+                              onUpdateModifier(selectedObject.id, mod.id, {
+                                params: { ...booleanParams, targetObjectId: e.target.value || null },
+                              })
+                            }
+                            className="w-full h-8 px-2 rounded-md bg-[#101216] border border-[#292d38] text-[11px] text-[#e4e6eb] outline-none"
+                          >
+                            <option value="">Selecciona objeto cortador...</option>
+                            {sceneObjects
+                              .filter((o) => o.id !== selectedObject.id)
+                              .map((obj) => (
+                                <option key={obj.id} value={obj.id}>
+                                  {obj.name}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+
+                    {multiresParams && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-medium text-[#9ca3af]">Modo Subdivisión Multires</div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(['catmull_clark', 'simple'] as const).map((m) => {
+                            const active = multiresParams.mode === m;
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                disabled={!canModify}
+                                onClick={() =>
+                                  onUpdateModifier(selectedObject.id, mod.id, {
+                                    params: { ...multiresParams, mode: m },
+                                  })
+                                }
+                                className={`h-8 rounded text-xs font-semibold border transition-colors ${
+                                  active
+                                    ? 'bg-[#332813] border-[#fbbf24] text-[#fde68a]'
+                                    : 'bg-[#101216] border-[#292d38] text-[#9ca3af]'
+                                }`}
+                              >
+                                {m === 'catmull_clark' ? 'Catmull-Clark' : 'Simple'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {remeshParams && (
+                      <div className="space-y-2">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-medium text-[#9ca3af]">Tamaño de Vóxel (Resolución de Cuadros)</span>
+                            <span className="font-mono-tabular text-[#38bdf8]">{remeshParams.voxelSize.toFixed(3)}</span>
+                          </div>
+                          <input
+                            type="range"
+                            disabled={!canModify}
+                            min={0.01}
+                            max={0.3}
+                            step={0.01}
+                            value={remeshParams.voxelSize}
+                            onChange={(e) =>
+                              onUpdateModifier(selectedObject.id, mod.id, {
+                                params: { ...remeshParams, voxelSize: parseFloat(e.target.value) },
+                              })
+                            }
+                            className="w-full accent-[#38bdf8]"
+                          />
+                        </div>
+                      </div>
                     )}
 
                     {/* Diagnostics (Errors / Warnings) */}

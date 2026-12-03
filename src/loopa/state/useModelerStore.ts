@@ -6890,6 +6890,7 @@ export function useModelerStore() {
       {
         ownerTransform: ownerRef,
         sceneTransformRefs,
+        sceneObjects: renderedObjects,
       },
     );
     return {

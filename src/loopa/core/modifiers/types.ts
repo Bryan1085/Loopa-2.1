@@ -1,6 +1,7 @@
 import { SerializedEditableMesh, Vec3 } from '../mesh/EditableMesh';
+import { BooleanModifierParams, normalizeBooleanParams } from './booleanModifier';
 
-export type ModifierType = 'mirror' | 'subdivision' | 'solidify' | 'bevel' | 'multires';
+export type ModifierType = 'mirror' | 'subdivision' | 'solidify' | 'bevel' | 'multires' | 'boolean' | 'remesh';
 
 export interface MirrorAxisFlags {
   x: boolean;
@@ -61,6 +62,8 @@ export interface ModifierSlot {
     | SolidifyModifierParams
     | BevelModifierParams
     | MultiresModifierParams
+    | BooleanModifierParams
+    | RemeshModifierParams
     | Record<string, unknown>;
 }
 
@@ -113,7 +116,9 @@ export const MODIFIER_LABELS: Record<ModifierType, string> = {
   subdivision: 'Subdivision Surface',
   solidify: 'Solidify (Grosor)',
   bevel: 'Bevel (Bisel)',
-  multires: 'Multires Mesh',
+  multires: 'Multiresolución (Esculpido)',
+  boolean: 'Boolean (Booleana)',
+  remesh: 'Remesh (Limpieza Topología)',
 };
 
 export const TABLET_SUBDIV_MAX_LEVEL: SubdivisionLevel = 3;
@@ -166,6 +171,41 @@ export function createDefaultBevelParams(): BevelModifierParams {
 export function createDefaultMultiresParams(): MultiresModifierParams {
   return {
     mode: 'catmull_clark',
+  };
+}
+
+export interface RemeshModifierParams {
+  mode: 'quad' | 'voxel' | 'smooth';
+  voxelSize: number;
+  adaptivity: number;
+  smoothNormals: boolean;
+}
+
+export function createDefaultRemeshParams(): RemeshModifierParams {
+  return {
+    mode: 'quad',
+    voxelSize: 0.05,
+    adaptivity: 0.1,
+    smoothNormals: true,
+  };
+}
+
+export function normalizeRemeshParams(raw?: unknown): RemeshModifierParams {
+  const def = createDefaultRemeshParams();
+  if (!raw || typeof raw !== 'object') return def;
+  const r = raw as Partial<RemeshModifierParams>;
+  return {
+    mode: r.mode === 'voxel' || r.mode === 'smooth' ? r.mode : 'quad',
+    voxelSize:
+      typeof r.voxelSize === 'number' && Number.isFinite(r.voxelSize)
+        ? Math.max(0.005, Math.min(1, Number(r.voxelSize.toFixed(3))))
+        : def.voxelSize,
+    adaptivity:
+      typeof r.adaptivity === 'number' && Number.isFinite(r.adaptivity)
+        ? Math.max(0, Math.min(1, Number(r.adaptivity.toFixed(2))))
+        : def.adaptivity,
+    smoothNormals:
+      typeof r.smoothNormals === 'boolean' ? r.smoothNormals : def.smoothNormals,
   };
 }
 
@@ -370,6 +410,26 @@ export function normalizeModifierSlot(
       showInViewport,
       expanded,
       params: normalizeMultiresParams(r.params),
+    };
+  }
+  if (type === 'boolean') {
+    return {
+      id,
+      type: 'boolean',
+      enabled,
+      showInViewport,
+      expanded,
+      params: normalizeBooleanParams(r.params),
+    };
+  }
+  if (type === 'remesh') {
+    return {
+      id,
+      type: 'remesh',
+      enabled,
+      showInViewport,
+      expanded,
+      params: normalizeRemeshParams(r.params),
     };
   }
 

@@ -269,6 +269,7 @@ export type RadialIconKey =
   | 'face'
   | 'edge_loop'
   | 'edge_ring'
+  | 'multi_select'
   | 'shift'
   | 'pointer'
   | 'move'

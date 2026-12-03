@@ -12,7 +12,7 @@ export interface LoopaAppDefinition {
   domains: readonly ProjectDomain[];
 }
 
-export const LOOPA_APP_ORDER: readonly LoopaAppId[] = ['modeler', 'sculpt', 'uvs', 'materials'];
+export const LOOPA_APP_ORDER: readonly LoopaAppId[] = ['modeler', 'sculpt', 'uvs', 'materials', 'nodes'];
 
 export const LOOPA_APPS: Record<LoopaAppId, LoopaAppDefinition> = {
   modeler: {
@@ -43,6 +43,13 @@ export const LOOPA_APPS: Record<LoopaAppId, LoopaAppDefinition> = {
     description: 'Materiales PBR: color, metallic, roughness, texturas y asignación a objetos.',
     domains: ['materials'],
   },
+  nodes: {
+    id: 'nodes',
+    name: 'LOOPA Nodes',
+    tagline: 'Geometría Procedural',
+    description: 'Sistema de geometría 3D procedural mediante nodos conectables.',
+    domains: ['structure', 'topology', 'shape', 'transforms', 'modifiers'],
+  },
 };
 
 export const PROJECT_DOMAIN_LABELS: Record<ProjectDomain, string> = {
@@ -56,7 +63,7 @@ export const PROJECT_DOMAIN_LABELS: Record<ProjectDomain, string> = {
 };
 
 export function isLoopaAppId(value: unknown): value is LoopaAppId {
-  return value === 'modeler' || value === 'sculpt' || value === 'uvs' || value === 'materials';
+  return value === 'modeler' || value === 'sculpt' || value === 'uvs' || value === 'materials' || value === 'nodes';
 }
 
 export function appCanModify(appId: LoopaAppId, domain: ProjectDomain): boolean {

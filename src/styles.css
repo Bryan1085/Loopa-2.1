@@ -74,6 +74,7 @@
   --color-app-sculpt: var(--app-sculpt);
   --color-app-uvs: var(--app-uvs);
   --color-app-materials: var(--app-materials);
+  --color-app-nodes: var(--app-nodes);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
   --color-surface: var(--surface);
@@ -127,6 +128,7 @@
   --app-sculpt: oklch(0.72 0.14 300);
   --app-uvs: oklch(0.74 0.13 230);
   --app-materials: oklch(0.8 0.15 75);
+  --app-nodes: oklch(0.75 0.17 195);
   --warning: oklch(0.8 0.15 75);
   --warning-foreground: oklch(0.2 0.03 75);
   --scrollbar-thumb: oklch(0.34 0.012 268);

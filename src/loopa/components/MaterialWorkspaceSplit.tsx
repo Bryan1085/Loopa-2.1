@@ -96,10 +96,10 @@ export const MaterialWorkspaceSplit: React.FC<MaterialWorkspaceSplitProps> = ({
 
   const fallbackButtonPositionClass =
     reserveTopLeftCorner && reserveTopLeftWrench
-      ? "top-[98px] left-2 sm:top-2 sm:left-[196px]"
+      ? "top-[98px] left-14 sm:top-2 sm:left-[196px]"
       : reserveTopLeftWrench
-        ? "top-[50px] left-2 sm:top-2 sm:left-[196px]"
-        : "top-2 left-2";
+        ? "top-[50px] left-14 sm:top-2 sm:left-[196px]"
+        : "top-3 left-3";
 
   return (
     <MaterialWorkspaceSplitContext.Provider value={contextValue}>
@@ -173,7 +173,7 @@ export const MaterialWorkspaceSplit: React.FC<MaterialWorkspaceSplitProps> = ({
             title="Mostrar visor 3D restaurando la escena y el tamaño anterior"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => setSceneVisible(true)}
-            className={`absolute ${fallbackButtonPositionClass} z-40 flex h-10 items-center gap-2 rounded-lg border-2 border-[#5ecd6e]/70 bg-[#181b22]/95 px-3.5 text-[11px] font-semibold text-[#e2e8f0] hover:border-[#5ecd6e] hover:bg-[#252a34] hover:text-white shadow-lg backdrop-blur-sm touch-manipulation`}
+            className={`absolute ${fallbackButtonPositionClass} z-50 flex h-10 items-center gap-2 rounded-lg border-2 border-[#5ecd6e]/70 bg-[#181b22]/95 px-3.5 text-[11px] font-semibold text-[#e2e8f0] hover:border-[#5ecd6e] hover:bg-[#252a34] hover:text-white shadow-lg backdrop-blur-sm touch-manipulation`}
           >
             <Eye className="h-4 w-4 text-[#5ecd6e]" />
             <span>Mostrar visor 3D</span>
