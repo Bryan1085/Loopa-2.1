@@ -164,7 +164,10 @@ export type SidebarModuleId =
   | 'uvSeams'
   | 'normalsDisplay'
   | 'proportional'
-  | 'additional';
+  | 'additional'
+  | 'nodesTools'
+  | 'nodesCreate'
+  | 'nodesView';
 
 export interface ToolbarLayoutPreferences {
   barhomeVisible: boolean;
@@ -187,6 +190,9 @@ export const DEFAULT_SIDEBAR_MODULE_ORDER: SidebarModuleId[] = [
   'normalsDisplay',
   'proportional',
   'additional',
+  'nodesTools',
+  'nodesCreate',
+  'nodesView',
 ];
 
 export const DEFAULT_SIDEBAR_EXPANDED_MODULES: Record<SidebarModuleId, boolean> = {
@@ -200,6 +206,9 @@ export const DEFAULT_SIDEBAR_EXPANDED_MODULES: Record<SidebarModuleId, boolean> 
   normalsDisplay: false,
   proportional: false,
   additional: false,
+  nodesTools: true,
+  nodesCreate: true,
+  nodesView: true,
 };
 
 const VALID_MODULE_ID_SET = new Set<string>(DEFAULT_SIDEBAR_MODULE_ORDER);

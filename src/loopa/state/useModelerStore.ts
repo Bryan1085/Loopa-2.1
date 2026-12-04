@@ -176,6 +176,12 @@ import {
   syncMaterialFieldsToNodeGraph,
 } from '../core/materials/nodeGraph';
 import {
+  createDefaultProceduralGraph,
+  normalizeProceduralNodeGraph,
+  ProceduralNodeGraph,
+} from '../core/nodes/nodeGraphTypes';
+import { evaluateProceduralNodeGraph } from '../core/nodes/evaluateNodeGraph';
+import {
   appendTimelapseStep,
   clearTimelapseForProject,
   copyTimelapseForProject,
@@ -3318,6 +3324,188 @@ export function useModelerStore() {
   const pushMaterialHistorySnapshot = useCallback(() => {
     pushHistory(makeSnapshot());
   }, [makeSnapshot, pushHistory]);
+
+  const pushProceduralNodeHistorySnapshot = useCallback(() => {
+    pushHistory(makeSnapshot());
+  }, [makeSnapshot, pushHistory]);
+
+  const updateObjectProceduralGraph = useCallback(
+    (
+      objectId: string,
+      nextGraph: ProceduralNodeGraph,
+      recordHistory = false,
+    ) => {
+      const normalizedGraph = normalizeProceduralNodeGraph(nextGraph) ?? nextGraph;
+      if (recordHistory) {
+        pushHistory(makeSnapshot());
+      }
+      const evaluation = evaluateProceduralNodeGraph(
+        normalizedGraph,
+        projectMaterials,
+        activeScene.objects,
+      );
+      markTimelapseOp(
+        'procedural_nodes',
+        'Editar nodos procedurales',
+        recordHistory ? 0 : 240,
+      );
+      setProject((p) => {
+        const mats = p.materials ?? projectMaterials;
+        const resolvedMat = evaluation.materialId
+          ? mats.find((m) => m.id === evaluation.materialId)
+          : undefined;
+        return updateActiveScene(p, (scene) => {
+          const targetObj = scene.objects.find((o) => o.id === objectId);
+          if (!targetObj) return scene;
+          const resolvedOwner = resolveInstanceSourceObject(
+            targetObj,
+            scene.objects,
+          );
+          const ownerId = resolvedOwner.id;
+          return {
+            ...scene,
+            objects: scene.objects.map((o) => {
+              if (o.id !== ownerId || o.objectType !== 'mesh') return o;
+              const nextMesh = evaluation.mesh ?? new EditableMesh().toJSON();
+              const prevHadSetMaterialNode = Boolean(
+                o.proceduralNodeGraph?.nodes.some((n) => n.type === 'set_material'),
+              );
+              const prevHadProcMat =
+                !resolvedMat &&
+                prevHadSetMaterialNode &&
+                Boolean(evaluateProceduralNodeGraph(o.proceduralNodeGraph!, mats, scene.objects).materialId);
+              const fallbackMat = mats[0] ?? projectMaterials[0];
+              return {
+                ...o,
+                proceduralNodeGraph: normalizedGraph,
+                mesh: nextMesh,
+                ...(resolvedMat
+                  ? {
+                      materialId: resolvedMat.id,
+                      material: toMaterialSlot(resolvedMat),
+                    }
+                  : prevHadProcMat && fallbackMat
+                    ? {
+                        materialId: fallbackMat.id,
+                        material: toMaterialSlot(fallbackMat),
+                      }
+                    : {}),
+              };
+            }),
+          };
+        });
+      });
+      setMeshRevision((r) => r + 1);
+      setHasUnsavedChanges(true);
+    },
+    [makeSnapshot, markTimelapseOp, projectMaterials, pushHistory],
+  );
+
+  const createProceduralObject = useCallback(
+    (graph?: ProceduralNodeGraph, customName = 'Geometría Procedural'): string => {
+      pushHistory(makeSnapshot());
+      const rawGraph = graph ?? createDefaultProceduralGraph();
+      const normalizedGraph =
+        normalizeProceduralNodeGraph(rawGraph) ?? createDefaultProceduralGraph();
+      const evaluation = evaluateProceduralNodeGraph(
+        normalizedGraph,
+        projectMaterials,
+        activeScene.objects,
+      );
+      const baseName = customName.trim() || 'Geometría Procedural';
+      const existingCount = activeObjects.filter((o) =>
+        o.name.startsWith(baseName),
+      ).length;
+      const name =
+        existingCount === 0 ? baseName : `${baseName} ${existingCount + 1}`;
+      const defaultMat =
+        (evaluation.materialId
+          ? projectMaterials.find((m) => m.id === evaluation.materialId)
+          : undefined) ?? projectMaterials[0];
+      const fallbackMesh =
+        evaluation.mesh ?? createPrimitiveMesh('cube').toJSON();
+      const resolvedCollectionId = activeScene.activeCollectionId;
+
+      const newObj: SceneObjectData = {
+        id: generateId('obj'),
+        name,
+        objectType: 'mesh',
+        primitiveType: 'custom',
+        collectionId: resolvedCollectionId,
+        visible: true,
+        locked: false,
+        transform: {
+          position: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+        mesh: fallbackMesh,
+        proceduralNodeGraph: normalizedGraph,
+        materialId: defaultMat.id,
+        material: toMaterialSlot(defaultMat),
+        shading: 'flat',
+        modifiers: [],
+      };
+
+      markTimelapseOp('add_procedural_object', `Crear ${name}`);
+      setProject((p) =>
+        updateActiveScene(p, (scene) => ({
+          ...scene,
+          collections: scene.collections.map((c) =>
+            c.id === resolvedCollectionId ? { ...c, expanded: true } : c,
+          ),
+          objects: [...scene.objects, newObj],
+        })),
+      );
+      setSingleSelectedObject(newObj.id);
+      setWorkMode('object');
+      releaseScreenModifiers();
+      setSelectedComponentIds(new Set());
+      setHasUnsavedChanges(true);
+      setMeshRevision((r) => r + 1);
+      showToast(`${name} creado`);
+      return newObj.id;
+    },
+    [
+      activeObjects,
+      activeScene.activeCollectionId,
+      makeSnapshot,
+      markTimelapseOp,
+      projectMaterials,
+      pushHistory,
+      releaseScreenModifiers,
+      setSingleSelectedObject,
+      showToast,
+    ],
+  );
+
+  const ensureProceduralObjectInScene = useCallback((): string | null => {
+    if (
+      selectedObject &&
+      selectedObject.objectType === 'mesh' &&
+      selectedObject.proceduralNodeGraph
+    ) {
+      return selectedObject.id;
+    }
+    const existing = activeObjects.find(
+      (o) => o.objectType === 'mesh' && Boolean(o.proceduralNodeGraph),
+    );
+    if (existing) {
+      setSingleSelectedObject(existing.id);
+      setWorkMode('object');
+      setSelectedComponentIds(new Set());
+      return existing.id;
+    }
+    return createProceduralObject(
+      createDefaultProceduralGraph(),
+      'Geometría Procedural',
+    );
+  }, [
+    activeObjects,
+    createProceduralObject,
+    selectedObject,
+    setSingleSelectedObject,
+  ]);
 
   const updateMaterial = useCallback(
     (
@@ -7335,6 +7523,10 @@ export function useModelerStore() {
     createMaterial,
     renameMaterial,
     pushMaterialHistorySnapshot,
+    pushProceduralNodeHistorySnapshot,
+    updateObjectProceduralGraph,
+    createProceduralObject,
+    ensureProceduralObjectInScene,
     updateMaterial,
     duplicateMaterial,
     deleteMaterial,

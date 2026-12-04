@@ -3,7 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type ProceduralSocketType = 'geometry' | 'vector' | 'float' | 'integer' | 'boolean' | 'material' | 'color';
+export type ProceduralSocketType =
+  | 'geometry'
+  | 'vector'
+  | 'float'
+  | 'integer'
+  | 'boolean'
+  | 'material'
+  | 'color';
+
+export type ProceduralNodeCategory =
+  | 'geometry'
+  | 'transform'
+  | 'operations'
+  | 'distribution'
+  | 'deformation'
+  | 'output';
 
 export interface ProceduralNodeSocket {
   id: string;
@@ -11,6 +26,7 @@ export interface ProceduralNodeSocket {
   type: ProceduralSocketType;
   isInput: boolean;
   value?: unknown;
+  multiInput?: boolean;
 }
 
 export type ProceduralNodeType =
@@ -28,18 +44,21 @@ export type ProceduralNodeType =
   | 'set_material'
   | 'random_value'
   | 'noise_texture'
+  | 'object_info'
   | 'group_output';
 
 export interface ProceduralNodeItem {
   id: string;
   type: ProceduralNodeType;
   title: string;
-  category: 'geometry' | 'transform' | 'operations' | 'distribution' | 'deformation' | 'output';
+  label?: string;
+  category: ProceduralNodeCategory;
   position: { x: number; y: number };
   inputs: ProceduralNodeSocket[];
   outputs: ProceduralNodeSocket[];
   params: Record<string, unknown>;
   expanded?: boolean;
+  collapsed?: boolean;
 }
 
 export interface ProceduralNodeLink {
@@ -51,158 +70,819 @@ export interface ProceduralNodeLink {
 }
 
 export interface ProceduralNodeGraph {
+  version?: number;
   nodes: ProceduralNodeItem[];
   links: ProceduralNodeLink[];
 }
 
-export function createDefaultProceduralGraph(): ProceduralNodeGraph {
-  const cubeId = 'node_cube_1';
-  const transformId = 'node_transform_1';
-  const subdivId = 'node_subdiv_1';
-  const outputId = 'node_output_1';
+export interface ProceduralSocketDefinition {
+  id: string;
+  name: string;
+  type: ProceduralSocketType;
+  defaultValue?: unknown;
+  multiInput?: boolean;
+}
+
+export interface ProceduralNodeDefinition {
+  type: ProceduralNodeType;
+  title: string;
+  category: ProceduralNodeCategory;
+  description: string;
+  inputs: ProceduralSocketDefinition[];
+  outputs: ProceduralSocketDefinition[];
+  defaultParams: Record<string, unknown>;
+}
+
+export interface ProceduralNumericParamSpec {
+  min: number;
+  max: number;
+  step: number;
+  decimals?: number;
+  clampMin?: number;
+  clampMax?: number;
+}
+
+export const PROCEDURAL_CATEGORY_LABELS: Record<ProceduralNodeCategory, string> = {
+  geometry: 'Geometría',
+  transform: 'Transformaciones',
+  operations: 'Operaciones',
+  distribution: 'Distribución',
+  deformation: 'Deformación y Datos',
+  output: 'Salida',
+};
+
+export const PROCEDURAL_NODE_DEFINITIONS: ProceduralNodeDefinition[] = [
+  {
+    type: 'cube',
+    title: 'Cube',
+    category: 'geometry',
+    description: 'Genera un cubo o prisma rectangular con subdivisiones por eje.',
+    inputs: [
+      { id: 'size_x', name: 'Size X', type: 'float', defaultValue: 2.0 },
+      { id: 'size_y', name: 'Size Y', type: 'float', defaultValue: 2.0 },
+      { id: 'size_z', name: 'Size Z', type: 'float', defaultValue: 2.0 },
+      { id: 'vertices_x', name: 'Verts X', type: 'integer', defaultValue: 2 },
+      { id: 'vertices_y', name: 'Verts Y', type: 'integer', defaultValue: 2 },
+      { id: 'vertices_z', name: 'Verts Z', type: 'integer', defaultValue: 2 },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: {
+      size_x: 2.0,
+      size_y: 2.0,
+      size_z: 2.0,
+      vertices_x: 2,
+      vertices_y: 2,
+      vertices_z: 2,
+    },
+  },
+  {
+    type: 'uv_sphere',
+    title: 'UV Sphere',
+    category: 'geometry',
+    description: 'Genera una esfera UV paramétrica con radio, segmentos y anillos.',
+    inputs: [
+      { id: 'radius', name: 'Radius', type: 'float', defaultValue: 1.0 },
+      { id: 'segments', name: 'Segments', type: 'integer', defaultValue: 16 },
+      { id: 'rings', name: 'Rings', type: 'integer', defaultValue: 12 },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: { radius: 1.0, segments: 16, rings: 12 },
+  },
+  {
+    type: 'cylinder',
+    title: 'Cylinder',
+    category: 'geometry',
+    description: 'Genera un cilindro paramétrico con radio, altura, lados y tapas.',
+    inputs: [
+      { id: 'radius', name: 'Radius', type: 'float', defaultValue: 1.0 },
+      { id: 'depth', name: 'Depth', type: 'float', defaultValue: 2.0 },
+      { id: 'verts', name: 'Vertices', type: 'integer', defaultValue: 16 },
+      { id: 'fill_caps', name: 'Fill Caps', type: 'boolean', defaultValue: true },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: { radius: 1.0, depth: 2.0, verts: 16, fill_caps: true },
+  },
+  {
+    type: 'grid',
+    title: 'Grid',
+    category: 'geometry',
+    description: 'Genera una malla plana subdividida en X e Y.',
+    inputs: [
+      { id: 'size_x', name: 'Size X', type: 'float', defaultValue: 4.0 },
+      { id: 'size_y', name: 'Size Y', type: 'float', defaultValue: 4.0 },
+      { id: 'verts_x', name: 'Verts X', type: 'integer', defaultValue: 6 },
+      { id: 'verts_y', name: 'Verts Y', type: 'integer', defaultValue: 6 },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: { size_x: 4.0, size_y: 4.0, verts_x: 6, verts_y: 6 },
+  },
+  {
+    type: 'transform_geometry',
+    title: 'Transform Geometry',
+    category: 'transform',
+    description: 'Aplica traslación, rotación (grados) y escala a la geometría.',
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'translation', name: 'Translation', type: 'vector', defaultValue: [0, 0, 0] },
+      { id: 'rotation', name: 'Rotation', type: 'vector', defaultValue: [0, 0, 0] },
+      { id: 'scale', name: 'Scale', type: 'vector', defaultValue: [1, 1, 1] },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: {
+      translation: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    },
+  },
+  {
+    type: 'set_position',
+    title: 'Set Position',
+    category: 'transform',
+    description: 'Establece o desplaza posiciones de vértices mediante vectores o campos.',
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'position', name: 'Position', type: 'vector' },
+      { id: 'offset', name: 'Offset', type: 'vector', defaultValue: [0, 0, 0] },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: { offset: [0, 0, 0], strength: 1.0 },
+  },
+  {
+    type: 'join_geometry',
+    title: 'Join Geometry',
+    category: 'operations',
+    description: 'Combina múltiples geometrías en una sola malla (acepta múltiples cables).',
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry', multiInput: true },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: {},
+  },
+  {
+    type: 'subdivide_mesh',
+    title: 'Subdivide Mesh',
+    category: 'operations',
+    description: 'Subdivide caras y aristas con suavizado opcional.',
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'level', name: 'Level', type: 'integer', defaultValue: 1 },
+      { id: 'smoothness', name: 'Smoothness', type: 'float', defaultValue: 0 },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: { level: 1, smoothness: 0 },
+  },
+  {
+    type: 'extrude_mesh',
+    title: 'Extrude Mesh',
+    category: 'operations',
+    description: 'Extruye las caras de la malla generando nuevas caras laterales.',
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'distance', name: 'Offset Scale', type: 'float', defaultValue: 0.35 },
+      { id: 'individual', name: 'Individual', type: 'boolean', defaultValue: true },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: { distance: 0.35, individual: true, axis: 'normal' },
+  },
+  {
+    type: 'distribute_points_on_faces',
+    title: 'Distribute Points on Faces',
+    category: 'distribution',
+    description: 'Genera puntos distribuidos sobre la superficie de las caras con semilla.',
+    inputs: [
+      { id: 'mesh', name: 'Mesh', type: 'geometry' },
+      { id: 'density', name: 'Density', type: 'float', defaultValue: 16 },
+      { id: 'seed', name: 'Seed', type: 'integer', defaultValue: 1 },
+    ],
+    outputs: [{ id: 'points', name: 'Points', type: 'geometry' }],
+    defaultParams: { density: 16, seed: 1, alignToNormal: true },
+  },
+  {
+    type: 'instance_on_points',
+    title: 'Instance on Points',
+    category: 'distribution',
+    description: 'Coloca copias de una geometría en cada punto generado.',
+    inputs: [
+      { id: 'points', name: 'Points', type: 'geometry' },
+      { id: 'geometry', name: 'Instance', type: 'geometry' },
+      { id: 'rotation', name: 'Rotation', type: 'vector', defaultValue: [0, 0, 0] },
+      { id: 'scale', name: 'Scale', type: 'vector', defaultValue: [1, 1, 1] },
+    ],
+    outputs: [{ id: 'geometry', name: 'Instances', type: 'geometry' }],
+    defaultParams: { rotation: [0, 0, 0], scale: [1, 1, 1] },
+  },
+  {
+    type: 'set_material',
+    title: 'Set Material',
+    category: 'deformation',
+    description: 'Asigna un material del proyecto a todas las caras de la geometría.',
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'material', name: 'Material', type: 'material', defaultValue: '' },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: { material: '' },
+  },
+  {
+    type: 'random_value',
+    title: 'Random Value',
+    category: 'deformation',
+    description: 'Genera valores pseudoaleatorios deterministas por vértice o constante.',
+    inputs: [
+      { id: 'min', name: 'Min', type: 'float', defaultValue: 0 },
+      { id: 'max', name: 'Max', type: 'float', defaultValue: 1 },
+      { id: 'seed', name: 'Seed', type: 'integer', defaultValue: 0 },
+    ],
+    outputs: [
+      { id: 'value', name: 'Value', type: 'float' },
+      { id: 'vector', name: 'Vector', type: 'vector' },
+    ],
+    defaultParams: { min: 0, max: 1, seed: 0, dataType: 'float' },
+  },
+  {
+    type: 'noise_texture',
+    title: 'Noise Texture',
+    category: 'deformation',
+    description: 'Ruido fractal 3D/4D procedural para desplazar o modular campos.',
+    inputs: [
+      { id: 'vector', name: 'Vector', type: 'vector' },
+      { id: 'w', name: 'W', type: 'float', defaultValue: 0 },
+      { id: 'scale', name: 'Scale', type: 'float', defaultValue: 2.2 },
+      { id: 'detail', name: 'Detail', type: 'float', defaultValue: 2 },
+      { id: 'roughness', name: 'Roughness', type: 'float', defaultValue: 0.5 },
+      { id: 'distortion', name: 'Distortion', type: 'float', defaultValue: 0 },
+    ],
+    outputs: [
+      { id: 'factor', name: 'Fac', type: 'float' },
+      { id: 'color', name: 'Color', type: 'color' },
+      { id: 'vector', name: 'Offset', type: 'vector' },
+    ],
+    defaultParams: {
+      dimensions: '3D',
+      w: 0,
+      scale: 2.2,
+      detail: 2,
+      roughness: 0.5,
+      distortion: 0,
+      amplitude: 0.6,
+    },
+  },
+  {
+    type: 'object_info',
+    title: 'Object Info',
+    category: 'geometry',
+    description: 'Obtiene la geometría, posición, rotación y escala de un objeto de la escena.',
+    inputs: [
+      { id: 'object', name: 'Object', type: 'geometry' },
+      { id: 'as_instance', name: 'As Instance', type: 'boolean', defaultValue: false },
+    ],
+    outputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'location', name: 'Location', type: 'vector' },
+      { id: 'rotation', name: 'Rotation', type: 'vector' },
+      { id: 'scale', name: 'Scale', type: 'vector' },
+      { id: 'original', name: 'Original', type: 'geometry' },
+    ],
+    defaultParams: { targetObjectId: '', as_instance: false },
+  },
+  {
+    type: 'group_output',
+    title: 'Group Output',
+    category: 'output',
+    description: 'Salida final que envía la geometría evaluada al Visor 3D.',
+    inputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    outputs: [],
+    defaultParams: {},
+  },
+];
+
+export const PROCEDURAL_NODE_TYPES: ProceduralNodeType[] = PROCEDURAL_NODE_DEFINITIONS.map(
+  (def) => def.type,
+);
+
+const DEFINITION_MAP = new Map<ProceduralNodeType, ProceduralNodeDefinition>(
+  PROCEDURAL_NODE_DEFINITIONS.map((def) => [def.type, def]),
+);
+
+export function getProceduralNodeDefinition(
+  type: ProceduralNodeType,
+): ProceduralNodeDefinition {
+  return DEFINITION_MAP.get(type) ?? DEFINITION_MAP.get('cube')!;
+}
+
+export function getProceduralNodeCategoryColor(category: ProceduralNodeCategory): string {
+  switch (category) {
+    case 'geometry':
+      return '#5ecd6e';
+    case 'transform':
+      return '#38bdf8';
+    case 'operations':
+      return '#f59e0b';
+    case 'distribution':
+      return '#a855f7';
+    case 'deformation':
+      return '#ec4899';
+    case 'output':
+      return '#ef4444';
+  }
+}
+
+export function getProceduralSocketColor(type: ProceduralSocketType): string {
+  switch (type) {
+    case 'geometry':
+      return '#5ecd6e';
+    case 'vector':
+      return '#7dd3fc';
+    case 'float':
+      return '#72a7ff';
+    case 'integer':
+      return '#34d399';
+    case 'boolean':
+      return '#e8c35a';
+    case 'material':
+      return '#ff9b59';
+    case 'color':
+      return '#dc8bff';
+  }
+}
+
+export const PROCEDURAL_NUMERIC_PARAM_SPECS: Record<string, ProceduralNumericParamSpec> = {
+  'cube.size_x': { min: 0.05, max: 12, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'cube.size_y': { min: 0.05, max: 12, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'cube.size_z': { min: 0.05, max: 12, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'cube.vertices_x': { min: 2, max: 16, step: 1, decimals: 0, clampMin: 2, clampMax: 24 },
+  'cube.vertices_y': { min: 2, max: 16, step: 1, decimals: 0, clampMin: 2, clampMax: 24 },
+  'cube.vertices_z': { min: 2, max: 16, step: 1, decimals: 0, clampMin: 2, clampMax: 24 },
+  'uv_sphere.radius': { min: 0.05, max: 10, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'uv_sphere.segments': { min: 4, max: 48, step: 1, decimals: 0, clampMin: 3, clampMax: 64 },
+  'uv_sphere.rings': { min: 3, max: 32, step: 1, decimals: 0, clampMin: 3, clampMax: 48 },
+  'cylinder.radius': { min: 0.05, max: 10, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'cylinder.depth': { min: 0.05, max: 15, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'cylinder.verts': { min: 3, max: 48, step: 1, decimals: 0, clampMin: 3, clampMax: 64 },
+  'grid.size_x': { min: 0.2, max: 20, step: 0.1, decimals: 2, clampMin: 0.05 },
+  'grid.size_y': { min: 0.2, max: 20, step: 0.1, decimals: 2, clampMin: 0.05 },
+  'grid.verts_x': { min: 2, max: 32, step: 1, decimals: 0, clampMin: 2, clampMax: 48 },
+  'grid.verts_y': { min: 2, max: 32, step: 1, decimals: 0, clampMin: 2, clampMax: 48 },
+  'transform_geometry.translation': { min: -10, max: 10, step: 0.05, decimals: 2 },
+  'transform_geometry.rotation': { min: -180, max: 180, step: 1, decimals: 1 },
+  'transform_geometry.scale': { min: 0.05, max: 5, step: 0.05, decimals: 2 },
+  'set_position.offset': { min: -10, max: 10, step: 0.05, decimals: 2 },
+  'set_position.position': { min: -10, max: 10, step: 0.05, decimals: 2 },
+  'set_position.strength': { min: -5, max: 5, step: 0.05, decimals: 2 },
+  'subdivide_mesh.level': { min: 0, max: 3, step: 1, decimals: 0, clampMin: 0, clampMax: 3 },
+  'subdivide_mesh.smoothness': { min: 0, max: 1, step: 0.05, decimals: 2, clampMin: 0, clampMax: 1 },
+  'extrude_mesh.distance': { min: -2, max: 3, step: 0.05, decimals: 2 },
+  'distribute_points_on_faces.density': { min: 1, max: 120, step: 1, decimals: 0, clampMin: 0, clampMax: 250 },
+  'distribute_points_on_faces.seed': { min: 0, max: 999, step: 1, decimals: 0, clampMin: 0 },
+  'instance_on_points.rotation': { min: -180, max: 180, step: 1, decimals: 1 },
+  'instance_on_points.scale': { min: 0.05, max: 5, step: 0.05, decimals: 2 },
+  'random_value.min': { min: -10, max: 10, step: 0.05, decimals: 2 },
+  'random_value.max': { min: -10, max: 10, step: 0.05, decimals: 2 },
+  'random_value.seed': { min: 0, max: 999, step: 1, decimals: 0, clampMin: 0 },
+  'noise_texture.w': { min: -10, max: 10, step: 0.05, decimals: 2 },
+  'noise_texture.scale': { min: 0.1, max: 15, step: 0.1, decimals: 2, clampMin: 0.01 },
+  'noise_texture.detail': { min: 0, max: 8, step: 0.25, decimals: 2, clampMin: 0, clampMax: 12 },
+  'noise_texture.roughness': { min: 0, max: 1, step: 0.05, decimals: 2, clampMin: 0, clampMax: 1 },
+  'noise_texture.distortion': { min: 0, max: 5, step: 0.05, decimals: 2, clampMin: 0 },
+  'noise_texture.amplitude': { min: 0, max: 3, step: 0.05, decimals: 2, clampMin: 0 },
+};
+
+export function getProceduralNumericParamSpec(
+  nodeType: ProceduralNodeType,
+  paramKey: string,
+  fallback: ProceduralNumericParamSpec = { min: -10, max: 10, step: 0.05, decimals: 2 },
+): ProceduralNumericParamSpec {
+  return PROCEDURAL_NUMERIC_PARAM_SPECS[`${nodeType}.${paramKey}`] ?? fallback;
+}
+
+export function areProceduralSocketTypesCompatible(
+  source: ProceduralSocketType,
+  target: ProceduralSocketType,
+): boolean {
+  if (source === target) return true;
+  if (
+    (source === 'float' || source === 'integer' || source === 'boolean') &&
+    (target === 'float' || target === 'integer' || target === 'vector' || target === 'color')
+  ) {
+    return true;
+  }
+  if (
+    (source === 'color' || source === 'vector') &&
+    (target === 'vector' || target === 'color' || target === 'float')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isProceduralSocketMultiInput(
+  nodeType: ProceduralNodeType,
+  socketId: string,
+): boolean {
+  const def = getProceduralNodeDefinition(nodeType);
+  return Boolean(def.inputs.find((inp) => inp.id === socketId)?.multiInput);
+}
+
+export function createProceduralNode(
+  type: ProceduralNodeType,
+  position: { x: number; y: number } = { x: 160, y: 140 },
+  id?: string,
+): ProceduralNodeItem {
+  const def = getProceduralNodeDefinition(type);
+  const nodeId = id ?? `node_${type}_${Math.random().toString(36).slice(2, 8)}`;
+  return {
+    id: nodeId,
+    type: def.type,
+    title: def.title,
+    category: def.category,
+    position: { x: position.x, y: position.y },
+    inputs: def.inputs.map((inp) => ({
+      id: inp.id,
+      name: inp.name,
+      type: inp.type,
+      isInput: true,
+      ...(inp.defaultValue !== undefined
+        ? {
+            value: Array.isArray(inp.defaultValue)
+              ? [...inp.defaultValue]
+              : inp.defaultValue,
+          }
+        : {}),
+      ...(inp.multiInput ? { multiInput: true } : {}),
+    })),
+    outputs: def.outputs.map((outp) => ({
+      id: outp.id,
+      name: outp.name,
+      type: outp.type,
+      isInput: false,
+    })),
+    params: JSON.parse(JSON.stringify(def.defaultParams)) as Record<string, unknown>,
+  };
+}
+
+export function connectProceduralNodeSockets(
+  graph: ProceduralNodeGraph,
+  fromNodeId: string,
+  fromSocketId: string,
+  toNodeId: string,
+  toSocketId: string,
+): ProceduralNodeGraph | null {
+  if (fromNodeId === toNodeId) return null;
+  const sourceNode = graph.nodes.find((n) => n.id === fromNodeId);
+  const targetNode = graph.nodes.find((n) => n.id === toNodeId);
+  if (!sourceNode || !targetNode) return null;
+
+  const sourceDef = getProceduralNodeDefinition(sourceNode.type);
+  const targetDef = getProceduralNodeDefinition(targetNode.type);
+  const sourceSocket = sourceDef.outputs.find((o) => o.id === fromSocketId);
+  const targetSocket = targetDef.inputs.find((i) => i.id === toSocketId);
+
+  if (
+    !sourceSocket ||
+    !targetSocket ||
+    !areProceduralSocketTypesCompatible(sourceSocket.type, targetSocket.type)
+  ) {
+    return null;
+  }
+
+  const allowMulti = Boolean(targetSocket.multiInput);
+  const filteredLinks = allowMulti
+    ? graph.links.filter(
+        (l) =>
+          !(
+            l.fromNodeId === fromNodeId &&
+            l.fromSocketId === fromSocketId &&
+            l.toNodeId === toNodeId &&
+            l.toSocketId === toSocketId
+          ),
+      )
+    : graph.links.filter(
+        (l) => l.toNodeId !== toNodeId || l.toSocketId !== toSocketId,
+      );
+
+  const newLink: ProceduralNodeLink = {
+    id: `${fromNodeId}:${fromSocketId}->${toNodeId}:${toSocketId}`,
+    fromNodeId,
+    fromSocketId,
+    toNodeId,
+    toSocketId,
+  };
+
+  // Cycle check: starting from toNodeId, verify we never reach fromNodeId
+  const pending = [toNodeId];
+  const visited = new Set<string>();
+  while (pending.length > 0) {
+    const cur = pending.pop()!;
+    if (cur === fromNodeId) return null;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    for (const link of filteredLinks) {
+      if (link.fromNodeId === cur) pending.push(link.toNodeId);
+    }
+  }
 
   return {
-    nodes: [
+    ...graph,
+    links: [...filteredLinks, newLink],
+  };
+}
+
+export function validateProceduralNodeGraph(graph: ProceduralNodeGraph): string[] {
+  const errors: string[] = [];
+  const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+  const singleInputs = new Set<string>();
+  const adjacency = new Map<string, string[]>();
+
+  for (const link of graph.links) {
+    const from = nodeMap.get(link.fromNodeId);
+    const to = nodeMap.get(link.toNodeId);
+    if (!from || !to) {
+      errors.push(`La conexión "${link.id}" apunta a un nodo inexistente.`);
+      continue;
+    }
+    const fromSock = getProceduralNodeDefinition(from.type).outputs.find(
+      (o) => o.id === link.fromSocketId,
+    );
+    const toSock = getProceduralNodeDefinition(to.type).inputs.find(
+      (i) => i.id === link.toSocketId,
+    );
+    if (
+      !fromSock ||
+      !toSock ||
+      !areProceduralSocketTypesCompatible(fromSock.type, toSock.type)
+    ) {
+      errors.push(`La conexión "${link.id}" conecta sockets incompatibles.`);
+      continue;
+    }
+    if (!toSock.multiInput) {
+      const key = `${to.id}:${toSock.id}`;
+      if (singleInputs.has(key)) {
+        errors.push(`La entrada "${toSock.name}" de ${to.title} tiene múltiples conexiones.`);
+      }
+      singleInputs.add(key);
+    }
+    const list = adjacency.get(from.id) ?? [];
+    list.push(to.id);
+    adjacency.set(from.id, list);
+  }
+
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (id: string) => {
+    if (visiting.has(id)) {
+      errors.push('El grafo contiene un ciclo y no se puede evaluar.');
+      return;
+    }
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const next of adjacency.get(id) ?? []) visit(next);
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const node of graph.nodes) visit(node.id);
+
+  if (!graph.nodes.some((n) => n.type === 'group_output')) {
+    errors.push('Falta el nodo Group Output para enviar geometría al visor.');
+  }
+
+  return [...new Set(errors)];
+}
+
+export function normalizeProceduralNodeGraph(raw: unknown): ProceduralNodeGraph | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<ProceduralNodeGraph>;
+  if (!Array.isArray(candidate.nodes) || candidate.nodes.length === 0) return null;
+
+  const nodes: ProceduralNodeItem[] = [];
+  const seenIds = new Set<string>();
+  for (const item of candidate.nodes) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof item.id !== 'string' ||
+      !item.id ||
+      seenIds.has(item.id) ||
+      typeof item.type !== 'string' ||
+      !DEFINITION_MAP.has(item.type as ProceduralNodeType)
+    ) {
+      continue;
+    }
+    const type = item.type as ProceduralNodeType;
+    const def = getProceduralNodeDefinition(type);
+    const posX = Number(item.position?.x);
+    const posY = Number(item.position?.y);
+    const fresh = createProceduralNode(
+      type,
       {
-        id: cubeId,
-        type: 'cube',
-        title: 'Cube',
-        category: 'geometry',
-        position: { x: 80, y: 120 },
-        inputs: [
-          { id: 'size_x', name: 'Size X', type: 'float', isInput: true, value: 2.0 },
-          { id: 'size_y', name: 'Size Y', type: 'float', isInput: true, value: 2.0 },
-          { id: 'size_z', name: 'Size Z', type: 'float', isInput: true, value: 2.0 },
-        ],
-        outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry', isInput: false }],
-        params: { sizeX: 2.0, sizeY: 2.0, sizeZ: 2.0 },
+        x: Number.isFinite(posX) ? posX : 120,
+        y: Number.isFinite(posY) ? posY : 120,
       },
-      {
-        id: transformId,
-        type: 'transform_geometry',
-        title: 'Transform Geometry',
-        category: 'transform',
-        position: { x: 380, y: 120 },
-        inputs: [
-          { id: 'geometry', name: 'Geometry', type: 'geometry', isInput: true },
-          { id: 'translation', name: 'Translation', type: 'vector', isInput: true, value: [0, 0, 0] },
-          { id: 'rotation', name: 'Rotation', type: 'vector', isInput: true, value: [0, 0, 0] },
-          { id: 'scale', name: 'Scale', type: 'vector', isInput: true, value: [1, 1, 1] },
-        ],
-        outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry', isInput: false }],
-        params: { tx: 0, ty: 0, tz: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 },
-      },
-      {
-        id: subdivId,
-        type: 'subdivide_mesh',
-        title: 'Subdivide Mesh',
-        category: 'operations',
-        position: { x: 680, y: 120 },
-        inputs: [
-          { id: 'geometry', name: 'Geometry', type: 'geometry', isInput: true },
-          { id: 'level', name: 'Level', type: 'integer', isInput: true, value: 1 },
-        ],
-        outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry', isInput: false }],
-        params: { level: 1 },
-      },
-      {
-        id: outputId,
-        type: 'group_output',
-        title: 'Group Output',
-        category: 'output',
-        position: { x: 980, y: 120 },
-        inputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry', isInput: true }],
-        outputs: [],
-        params: {},
-      },
-    ],
+      item.id,
+    );
+
+    const rawParams =
+      item.params && typeof item.params === 'object' && !Array.isArray(item.params)
+        ? (item.params as Record<string, unknown>)
+        : {};
+    // Backwards compatibility for legacy camelCase cube/grid params
+    const mergedParams: Record<string, unknown> = { ...fresh.params, ...rawParams };
+    if (typeof rawParams.sizeX === 'number' && rawParams.size_x === undefined) mergedParams.size_x = rawParams.sizeX;
+    if (typeof rawParams.sizeY === 'number' && rawParams.size_y === undefined) mergedParams.size_y = rawParams.sizeY;
+    if (typeof rawParams.sizeZ === 'number' && rawParams.size_z === undefined) mergedParams.size_z = rawParams.sizeZ;
+    if (typeof rawParams.vertsX === 'number' && rawParams.verts_x === undefined) mergedParams.verts_x = rawParams.vertsX;
+    if (typeof rawParams.vertsY === 'number' && rawParams.verts_y === undefined) mergedParams.verts_y = rawParams.vertsY;
+    if (
+      type === 'transform_geometry' &&
+      rawParams.translation === undefined &&
+      (rawParams.tx !== undefined || rawParams.ty !== undefined || rawParams.tz !== undefined)
+    ) {
+      mergedParams.translation = [
+        Number(rawParams.tx ?? 0),
+        Number(rawParams.ty ?? 0),
+        Number(rawParams.tz ?? 0),
+      ];
+    }
+
+    const rawInputMap = new Map<string, unknown>();
+    if (Array.isArray(item.inputs)) {
+      for (const inp of item.inputs) {
+        if (inp && typeof inp.id === 'string' && inp.value !== undefined) {
+          rawInputMap.set(inp.id, inp.value);
+        }
+      }
+    }
+
+    const inputs = fresh.inputs.map((inp) => {
+      const paramVal = mergedParams[inp.id];
+      const sockVal = rawInputMap.get(inp.id);
+      const val = paramVal !== undefined ? paramVal : sockVal !== undefined ? sockVal : inp.value;
+      if (val !== undefined) mergedParams[inp.id] = val;
+      return {
+        ...inp,
+        ...(val !== undefined ? { value: val } : {}),
+      };
+    });
+
+    nodes.push({
+      ...fresh,
+      title: typeof item.title === 'string' && item.title.trim() ? item.title : def.title,
+      ...(typeof item.label === 'string' && item.label.trim() ? { label: item.label.trim() } : {}),
+      ...(item.collapsed ? { collapsed: true } : {}),
+      inputs,
+      params: mergedParams,
+    });
+    seenIds.add(item.id);
+  }
+
+  if (nodes.length === 0) return null;
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  const links: ProceduralNodeLink[] = Array.isArray(candidate.links)
+    ? candidate.links.flatMap((link) => {
+        if (
+          !link ||
+          typeof link.id !== 'string' ||
+          typeof link.fromNodeId !== 'string' ||
+          typeof link.fromSocketId !== 'string' ||
+          typeof link.toNodeId !== 'string' ||
+          typeof link.toSocketId !== 'string' ||
+          !nodeIds.has(link.fromNodeId) ||
+          !nodeIds.has(link.toNodeId)
+        ) {
+          return [];
+        }
+        return [
+          {
+            id: link.id,
+            fromNodeId: link.fromNodeId,
+            fromSocketId: link.fromSocketId,
+            toNodeId: link.toNodeId,
+            toSocketId: link.toSocketId,
+          },
+        ];
+      })
+    : [];
+
+  return { version: 1, nodes, links };
+}
+
+export function createDefaultProceduralGraph(): ProceduralNodeGraph {
+  const cube = createProceduralNode('cube', { x: 60, y: 120 }, 'node_cube_1');
+  const transform = createProceduralNode('transform_geometry', { x: 380, y: 120 }, 'node_transform_1');
+  const subdivide = createProceduralNode('subdivide_mesh', { x: 700, y: 120 }, 'node_subdiv_1');
+  const output = createProceduralNode('group_output', { x: 1020, y: 160 }, 'node_output_1');
+
+  return {
+    version: 1,
+    nodes: [cube, transform, subdivide, output],
     links: [
-      { id: 'link_1', fromNodeId: cubeId, fromSocketId: 'geometry', toNodeId: transformId, toSocketId: 'geometry' },
-      { id: 'link_2', fromNodeId: transformId, fromSocketId: 'geometry', toNodeId: subdivId, toSocketId: 'geometry' },
-      { id: 'link_3', fromNodeId: subdivId, fromSocketId: 'geometry', toNodeId: outputId, toSocketId: 'geometry' },
+      {
+        id: 'link_1',
+        fromNodeId: cube.id,
+        fromSocketId: 'geometry',
+        toNodeId: transform.id,
+        toSocketId: 'geometry',
+      },
+      {
+        id: 'link_2',
+        fromNodeId: transform.id,
+        fromSocketId: 'geometry',
+        toNodeId: subdivide.id,
+        toSocketId: 'geometry',
+      },
+      {
+        id: 'link_3',
+        fromNodeId: subdivide.id,
+        fromSocketId: 'geometry',
+        toNodeId: output.id,
+        toSocketId: 'geometry',
+      },
     ],
   };
 }
 
 export function createSecondDemoProceduralGraph(): ProceduralNodeGraph {
-  const gridId = 'node_grid_1';
-  const distribId = 'node_distrib_1';
-  const sphereId = 'node_sphere_1';
-  const instanceId = 'node_instance_1';
-  const outputId = 'node_output_1';
+  const grid = createProceduralNode('grid', { x: 50, y: 80 }, 'node_grid_1');
+  grid.params = { ...grid.params, size_x: 5, size_y: 5, verts_x: 8, verts_y: 8 };
+  const distrib = createProceduralNode(
+    'distribute_points_on_faces',
+    { x: 370, y: 80 },
+    'node_distrib_1',
+  );
+  distrib.params = { ...distrib.params, density: 20, seed: 3 };
+  const sphere = createProceduralNode('uv_sphere', { x: 370, y: 340 }, 'node_sphere_1');
+  sphere.params = { ...sphere.params, radius: 0.22, segments: 12, rings: 8 };
+  const instance = createProceduralNode('instance_on_points', { x: 700, y: 160 }, 'node_instance_1');
+  const output = createProceduralNode('group_output', { x: 1030, y: 180 }, 'node_output_1');
 
   return {
-    nodes: [
+    version: 1,
+    nodes: [grid, distrib, sphere, instance, output],
+    links: [
       {
-        id: gridId,
-        type: 'grid',
-        title: 'Grid',
-        category: 'geometry',
-        position: { x: 60, y: 80 },
-        inputs: [
-          { id: 'size_x', name: 'Size X', type: 'float', isInput: true, value: 5.0 },
-          { id: 'size_y', name: 'Size Y', type: 'float', isInput: true, value: 5.0 },
-          { id: 'verts_x', name: 'Verts X', type: 'integer', isInput: true, value: 10 },
-          { id: 'verts_y', name: 'Verts Y', type: 'integer', isInput: true, value: 10 },
-        ],
-        outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry', isInput: false }],
-        params: { sizeX: 5.0, sizeY: 5.0, vertsX: 10, vertsY: 10 },
+        id: 'l_grid',
+        fromNodeId: grid.id,
+        fromSocketId: 'geometry',
+        toNodeId: distrib.id,
+        toSocketId: 'mesh',
       },
       {
-        id: distribId,
-        type: 'distribute_points_on_faces',
-        title: 'Distribute Points on Faces',
-        category: 'distribution',
-        position: { x: 360, y: 80 },
-        inputs: [
-          { id: 'mesh', name: 'Mesh', type: 'geometry', isInput: true },
-          { id: 'density', name: 'Density', type: 'float', isInput: true, value: 25.0 },
-        ],
-        outputs: [{ id: 'points', name: 'Points', type: 'geometry', isInput: false }],
-        params: { density: 25.0 },
+        id: 'l_distrib',
+        fromNodeId: distrib.id,
+        fromSocketId: 'points',
+        toNodeId: instance.id,
+        toSocketId: 'points',
       },
       {
-        id: sphereId,
-        type: 'uv_sphere',
-        title: 'UV Sphere',
-        category: 'geometry',
-        position: { x: 360, y: 320 },
-        inputs: [
-          { id: 'radius', name: 'Radius', type: 'float', isInput: true, value: 0.2 },
-          { id: 'segments', name: 'Segments', type: 'integer', isInput: true, value: 16 },
-        ],
-        outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry', isInput: false }],
-        params: { radius: 0.2, segments: 16 },
+        id: 'l_sphere',
+        fromNodeId: sphere.id,
+        fromSocketId: 'geometry',
+        toNodeId: instance.id,
+        toSocketId: 'geometry',
       },
       {
-        id: instanceId,
-        type: 'instance_on_points',
-        title: 'Instance on Points',
-        category: 'distribution',
-        position: { x: 680, y: 180 },
-        inputs: [
-          { id: 'points', name: 'Points', type: 'geometry', isInput: true },
-          { id: 'geometry', name: 'Geometry', type: 'geometry', isInput: true },
-        ],
-        outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry', isInput: false }],
-        params: {},
-      },
-      {
-        id: outputId,
-        type: 'group_output',
-        title: 'Group Output',
-        category: 'output',
-        position: { x: 980, y: 180 },
-        inputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry', isInput: true }],
-        outputs: [],
-        params: {},
+        id: 'l_out',
+        fromNodeId: instance.id,
+        fromSocketId: 'geometry',
+        toNodeId: output.id,
+        toSocketId: 'geometry',
       },
     ],
+  };
+}
+
+export function createNoiseDeformDemoProceduralGraph(): ProceduralNodeGraph {
+  const sphere = createProceduralNode('uv_sphere', { x: 60, y: 100 }, 'node_sphere_deform_1');
+  sphere.params = { ...sphere.params, radius: 1.25, segments: 24, rings: 16 };
+  const noise = createProceduralNode('noise_texture', { x: 60, y: 360 }, 'node_noise_1');
+  noise.params = { ...noise.params, scale: 1.8, detail: 2.5, amplitude: 0.45 };
+  const setPos = createProceduralNode('set_position', { x: 400, y: 150 }, 'node_set_pos_1');
+  const output = createProceduralNode('group_output', { x: 730, y: 170 }, 'node_output_1');
+
+  return {
+    version: 1,
+    nodes: [sphere, noise, setPos, output],
     links: [
-      { id: 'l_grid', fromNodeId: gridId, fromSocketId: 'geometry', toNodeId: distribId, toSocketId: 'mesh' },
-      { id: 'l_distrib', fromNodeId: distribId, fromSocketId: 'points', toNodeId: instanceId, toSocketId: 'points' },
-      { id: 'l_sphere', fromNodeId: sphereId, fromSocketId: 'geometry', toNodeId: instanceId, toSocketId: 'geometry' },
-      { id: 'l_out', fromNodeId: instanceId, fromSocketId: 'geometry', toNodeId: outputId, toSocketId: 'geometry' },
+      {
+        id: 'l_sphere_pos',
+        fromNodeId: sphere.id,
+        fromSocketId: 'geometry',
+        toNodeId: setPos.id,
+        toSocketId: 'geometry',
+      },
+      {
+        id: 'l_noise_offset',
+        fromNodeId: noise.id,
+        fromSocketId: 'vector',
+        toNodeId: setPos.id,
+        toSocketId: 'offset',
+      },
+      {
+        id: 'l_setpos_out',
+        fromNodeId: setPos.id,
+        fromSocketId: 'geometry',
+        toNodeId: output.id,
+        toSocketId: 'geometry',
+      },
     ],
   };
 }

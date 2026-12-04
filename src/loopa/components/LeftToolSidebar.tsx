@@ -18,12 +18,15 @@ import {
   Link2,
   Maximize2,
   Minimize2,
+  MousePointer,
   Move,
+  Network,
   PaintBucket,
   Plus,
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Scan,
   Scissors,
   ScissorsLineDashed,
   Sliders,
@@ -31,9 +34,15 @@ import {
   Square,
   Trash2,
   Waypoints,
+  Workflow,
   Wrench,
   X,
 } from 'lucide-react';
+import type { LoopaAppId } from '../core/ecosystem/types';
+import type {
+  NodeEditorInteractionMode,
+} from './NodeEditorCanvas';
+import type { NodeDemoPresetId } from './NodeWorkspace';
 import {
   DeleteActionType,
   EdgeSelectionTool,
@@ -239,6 +248,20 @@ interface LeftToolSidebarProps {
   onSeparateSelectedGeometry: () => void;
   onFocusCamera: () => void;
   onOpenToolSettings: () => void;
+  activeAppId?: LoopaAppId;
+  nodeTools?: {
+    interactionMode: NodeEditorInteractionMode;
+    hasSelectedNodes: boolean;
+    onSetInteractionMode: (mode: NodeEditorInteractionMode) => void;
+    onOrganizeNodes: () => void;
+    onCenterGraph: () => void;
+    onFitGraph: () => void;
+    onDuplicateNodes: () => void;
+    onDeleteNodes: () => void;
+    onOpenAddNode: () => void;
+    onLoadDemo: (demo: NodeDemoPresetId) => void;
+    onCreateProceduralObject: () => void;
+  };
 }
 
 interface ModuleDescriptor {
@@ -425,7 +448,10 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
   onSeparateSelectedGeometry,
   onFocusCamera,
   onOpenToolSettings,
+  activeAppId = 'modeler',
+  nodeTools,
 }) => {
+  const isNodesApp = activeAppId === 'nodes';
   const [showPrimitivePopover, setShowPrimitivePopover] = useState(false);
   const [showDeletePopover, setShowDeletePopover] = useState(false);
   const [voxelSize, setVoxelSize] = useState(0.08);
@@ -682,7 +708,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
       id: 'selection',
       label: 'Selección',
       icon: <CheckSquare className="w-3.5 h-3.5 text-[#5ecd6e] shrink-0" />,
-      visible: workMode !== 'sculpt',
+      visible: !isNodesApp && workMode !== 'sculpt',
       renderBody: () => (
         <>
           <button
@@ -755,7 +781,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
       id: 'transform',
       label: 'Transformación',
       icon: <Move className="w-3.5 h-3.5 text-[#5ecd6e] shrink-0" />,
-      visible: workMode !== 'sculpt',
+      visible: !isNodesApp && workMode !== 'sculpt',
       renderBody: () => (
         <>
           {transformItems.map((item) => {
@@ -928,7 +954,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
       id: 'selectionModes',
       label: 'Opciones de selección',
       icon: <Box className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />,
-      visible: workMode === 'edit',
+      visible: !isNodesApp && workMode === 'edit',
       renderBody: () => (
         <>
           {editSelectionMode === 'vertex' && (
@@ -1154,7 +1180,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
       id: 'modeling',
       label: 'Modelado',
       icon: <FlipHorizontal className="w-3.5 h-3.5 text-[#5ecd6e] shrink-0" />,
-      visible: workMode === 'edit',
+      visible: !isNodesApp && workMode === 'edit',
       renderBody: () => (
         <>
           {modelingItems.map((op) => {
@@ -1187,7 +1213,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
       id: 'geometryEdit',
       label: 'Edición de geometría',
       icon: <GitMerge className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />,
-      visible: workMode === 'edit',
+      visible: !isNodesApp && workMode === 'edit',
       renderBody: () => (
         <>
           <button
@@ -1316,7 +1342,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
             {seamCount}
           </span>
         ) : null,
-      visible: workMode === 'edit',
+      visible: !isNodesApp && workMode === 'edit',
       renderBody: () => (
         <div className={isCompact ? 'flex flex-col gap-1' : 'grid grid-cols-2 gap-1'}>
           <button
@@ -1388,7 +1414,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
       id: 'normalsDisplay',
       label: 'Normales y visual.',
       icon: <Eye className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />,
-      visible: true,
+      visible: !isNodesApp,
       renderBody: () => (
         <>
           <button
@@ -1483,7 +1509,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
           ON
         </span>
       ) : null,
-      visible: workMode !== 'sculpt',
+      visible: !isNodesApp && workMode !== 'sculpt',
       renderBody: () => (
         <>
           <button
@@ -1636,7 +1662,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
           {SCULPT_BRUSH_DEFS.find((b) => b.id === sculptSettings.brush)?.label ?? 'Draw'}
         </span>
       ),
-      visible: workMode === 'sculpt',
+      visible: !isNodesApp && workMode === 'sculpt',
       renderBody: () => (
         <>
           <div className={isCompact ? 'flex flex-col gap-1' : 'grid grid-cols-2 gap-1'}>
@@ -2195,7 +2221,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
       id: 'additional',
       label: 'Herramientas adic.',
       icon: <Wrench className="w-3.5 h-3.5 text-[#5ecd6e] shrink-0" />,
-      visible: true,
+      visible: !isNodesApp,
       renderBody: () => (
         <>
           {workMode === 'object' && (
@@ -2303,12 +2329,249 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
         </>
       ),
     },
+
+    nodesTools: {
+      id: 'nodesTools',
+      label: 'Herramientas Nodos',
+      icon: <Workflow className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />,
+      visible: isNodesApp && Boolean(nodeTools),
+      renderBody: () => {
+        if (!nodeTools) return null;
+        const modes: {
+          id: NodeEditorInteractionMode;
+          label: string;
+          title: string;
+          icon: React.ReactNode;
+        }[] = [
+          {
+            id: 'select',
+            label: 'Seleccionar',
+            title: 'Seleccionar nodos y cables',
+            icon: <MousePointer className="w-4 h-4 shrink-0" />,
+          },
+          {
+            id: 'move',
+            label: 'Mover',
+            title: 'Mover lienzo o nodos seleccionados',
+            icon: <Move className="w-4 h-4 shrink-0" />,
+          },
+          {
+            id: 'connect',
+            label: 'Conectar',
+            title: 'Conectar sockets entre nodos',
+            icon: <Link2 className="w-4 h-4 shrink-0" />,
+          },
+          {
+            id: 'cut',
+            label: 'Cortar',
+            title: 'Cortar cables arrastrando',
+            icon: <Scissors className="w-4 h-4 shrink-0" />,
+          },
+        ];
+
+        return (
+          <>
+            {modes.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                data-testid={`sidebar-nodes-mode-${m.id}`}
+                aria-pressed={nodeTools.interactionMode === m.id}
+                aria-label={m.title}
+                title={m.title}
+                onClick={() => nodeTools.onSetInteractionMode(m.id)}
+                {...compactTipProps(m.label)}
+                className={buttonClass(nodeTools.interactionMode === m.id)}
+              >
+                {m.icon}
+                {!isCompact && <span className="truncate">{m.label}</span>}
+              </button>
+            ))}
+
+            <button
+              type="button"
+              data-testid="sidebar-nodes-duplicate"
+              disabled={!nodeTools.hasSelectedNodes}
+              onClick={nodeTools.onDuplicateNodes}
+              aria-label="Duplicar nodos seleccionados"
+              title="Duplicar nodos seleccionados"
+              {...compactTipProps('Duplicar nodos')}
+              className={buttonClass(false, !nodeTools.hasSelectedNodes)}
+            >
+              <Copy className="w-4 h-4 shrink-0" />
+              {!isCompact && <span className="truncate">Duplicar nodos</span>}
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-nodes-delete"
+              disabled={!nodeTools.hasSelectedNodes}
+              onClick={nodeTools.onDeleteNodes}
+              aria-label="Eliminar nodos seleccionados"
+              title="Eliminar nodos seleccionados"
+              {...compactTipProps('Eliminar nodos')}
+              className={buttonClass(false, !nodeTools.hasSelectedNodes, true)}
+            >
+              <Trash2 className="w-4 h-4 shrink-0" />
+              {!isCompact && <span className="truncate">Eliminar nodos</span>}
+            </button>
+          </>
+        );
+      },
+    },
+
+    nodesCreate: {
+      id: 'nodesCreate',
+      label: 'Crear Procedural',
+      icon: <Plus className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />,
+      visible: isNodesApp && Boolean(nodeTools),
+      renderBody: () => {
+        if (!nodeTools) return null;
+        return (
+          <>
+            <button
+              type="button"
+              data-testid="sidebar-nodes-add-node"
+              onClick={nodeTools.onOpenAddNode}
+              aria-label="Añadir nodo al grafo"
+              title="Añadir nodo al grafo"
+              {...compactTipProps('Añadir nodo')}
+              className={buttonClass(false)}
+            >
+              <Plus className="w-4 h-4 shrink-0 text-[#38bdf8]" />
+              {!isCompact && <span className="truncate">Añadir nodo</span>}
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-nodes-new-object"
+              onClick={nodeTools.onCreateProceduralObject}
+              aria-label="Crear nuevo objeto procedural"
+              title="Crear nuevo objeto procedural"
+              {...compactTipProps('Nuevo Objeto Procedural')}
+              className={buttonClass(false)}
+            >
+              <Box className="w-4 h-4 shrink-0 text-[#5ecd6e]" />
+              {!isCompact && <span className="truncate">Nuevo Objeto</span>}
+            </button>
+
+            <div className="rounded-lg bg-[#121419] border border-[#282c36] p-1 space-y-1">
+              {!isCompact && (
+                <div className="px-0.5 text-[10px] font-semibold text-[#8a93a4]">
+                  Demos procedurales
+                </div>
+              )}
+              <button
+                type="button"
+                data-testid="sidebar-nodes-demo-1"
+                onClick={() => nodeTools.onLoadDemo('demo1')}
+                title="Cargar Demo 1: Cubo subdividido y transformado"
+                {...compactTipProps('Demo 1: Cubo')}
+                className={buttonClass(false)}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#38bdf8]" />
+                {!isCompact && <span className="truncate">Demo 1: Cubo</span>}
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-nodes-demo-2"
+                onClick={() => nodeTools.onLoadDemo('demo2')}
+                title="Cargar Demo 2: Distribución e Instancias"
+                {...compactTipProps('Demo 2: Instancias')}
+                className={buttonClass(false)}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#34d399]" />
+                {!isCompact && <span className="truncate">Demo 2: Instancias</span>}
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-nodes-demo-3"
+                onClick={() => nodeTools.onLoadDemo('demo3')}
+                title="Cargar Demo 3: Esfera con Ruido"
+                {...compactTipProps('Demo 3: Ruido')}
+                className={buttonClass(false)}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#a78bfa]" />
+                {!isCompact && <span className="truncate">Demo 3: Ruido</span>}
+              </button>
+            </div>
+          </>
+        );
+      },
+    },
+
+    nodesView: {
+      id: 'nodesView',
+      label: 'Vista de Grafo',
+      icon: <Network className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />,
+      visible: isNodesApp && Boolean(nodeTools),
+      renderBody: () => {
+        if (!nodeTools) return null;
+        return (
+          <>
+            <button
+              type="button"
+              data-testid="sidebar-nodes-organize"
+              onClick={nodeTools.onOrganizeNodes}
+              aria-label="Organizar nodos automáticamente"
+              title="Organizar nodos automáticamente"
+              {...compactTipProps('Organizar nodos')}
+              className={buttonClass(false)}
+            >
+              <Network className="w-4 h-4 shrink-0" />
+              {!isCompact && <span className="truncate">Organizar nodos</span>}
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-nodes-center"
+              onClick={nodeTools.onCenterGraph}
+              aria-label="Centrar grafo en el visor"
+              title="Centrar grafo en el visor"
+              {...compactTipProps('Centrar grafo')}
+              className={buttonClass(false)}
+            >
+              <Crosshair className="w-4 h-4 shrink-0" />
+              {!isCompact && <span className="truncate">Centrar grafo</span>}
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-nodes-fit"
+              onClick={nodeTools.onFitGraph}
+              aria-label="Ajustar todos los nodos a la vista"
+              title="Ajustar todos los nodos a la vista"
+              {...compactTipProps('Ajustar vista')}
+              className={buttonClass(false)}
+            >
+              <Scan className="w-4 h-4 shrink-0" />
+              {!isCompact && <span className="truncate">Ajustar vista</span>}
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-nodes-focus-3d"
+              onClick={onFocusCamera}
+              aria-label="Encuadrar objeto procedural en Mundo 3D"
+              title="Encuadrar objeto procedural en Mundo 3D"
+              {...compactTipProps('Encuadrar 3D')}
+              className={buttonClass(false)}
+            >
+              <Focus className="w-4 h-4 shrink-0 text-[#5ecd6e]" />
+              {!isCompact && <span className="truncate">Encuadrar 3D</span>}
+            </button>
+          </>
+        );
+      },
+    },
   };
 
   const visibleModules = useMemo(
     () => moduleOrder.map((id) => moduleDescriptors[id]).filter((mod) => mod && mod.visible),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      isNodesApp,
+      nodeTools,
       moduleOrder,
       workMode,
       editSelectionMode,
@@ -2549,7 +2812,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
 
   return (
     <>
-      {workMode === 'edit' && (
+      {workMode === 'edit' && !isNodesApp && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           className="fixed top-[54px] left-[154px] z-30 flex items-center gap-0.5 p-0.5 rounded-lg bg-[#121419]/95 border border-[#282c36] shadow-md"
@@ -2617,7 +2880,11 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
           {!isCompact && (
             <div className="h-8 px-2.5 border-b border-[#272b34] flex items-center justify-between gap-1 shrink-0">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ca3af] truncate">
-                {workMode === 'sculpt' ? 'Esculpido' : 'Herramientas'}
+                {isNodesApp
+                  ? 'Nodos'
+                  : workMode === 'sculpt'
+                    ? 'Esculpido'
+                    : 'Herramientas'}
               </span>
               <button
                 type="button"
@@ -2820,7 +3087,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
         )}
 
         {/* Popover: Add Primitive */}
-        {!isHidden && showPrimitivePopover && workMode === 'object' && (
+        {!isHidden && !isNodesApp && showPrimitivePopover && workMode === 'object' && (
           <div
             className="absolute left-full top-12 ml-2 z-40"
             onPointerDown={(e) => e.stopPropagation()}
@@ -2844,7 +3111,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
         )}
 
         {/* Popover: Contextual Edit Delete/Dissolve */}
-        {!isHidden && showDeletePopover && workMode === 'edit' && (
+        {!isHidden && !isNodesApp && showDeletePopover && workMode === 'edit' && (
           <div
             className="absolute left-full bottom-12 ml-2 z-40"
             onPointerDown={(e) => e.stopPropagation()}

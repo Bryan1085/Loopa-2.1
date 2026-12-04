@@ -4,15 +4,25 @@
  */
 
 import React from 'react';
-import { Box, Sparkles, Grid3X3, Palette, X, ArrowRight, ShieldCheck } from 'lucide-react';
+import {
+  Box,
+  Sparkles,
+  Grid3X3,
+  Palette,
+  Workflow,
+  X,
+  ArrowRight,
+  ShieldCheck,
+} from 'lucide-react';
 import { LoopaSymbol } from './BrandLogo';
+import type { LoopaAppId } from '../core/ecosystem/types';
 import { ProjectSummary } from '../core/project/types';
 
 interface ProjectEcosystemLauncherModalProps {
   project: ProjectSummary | null;
   isOpen: boolean;
   onClose: () => void;
-  onLaunchApp: (appId: 'modeler' | 'sculpt' | 'uvs' | 'materials') => void;
+  onLaunchApp: (appId: LoopaAppId) => void;
 }
 
 export function ProjectEcosystemLauncherModal({
@@ -25,7 +35,7 @@ export function ProjectEcosystemLauncherModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fadeIn">
-      <div className="bg-[#12141c] border border-white/10 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col">
+      <div className="bg-[#12141c] border border-white/10 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-2xl flex flex-col">
         
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-[#181b25]">
@@ -57,7 +67,7 @@ export function ProjectEcosystemLauncherModal({
             Selecciona con qué aplicación especializada de LOOPA deseas abrir este proyecto. Todas comparten la misma escena en memoria a través de LOOPA CORE.
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2">
             
             {/* LOOPA Modeler */}
             <button
@@ -171,6 +181,37 @@ export function ProjectEcosystemLauncherModal({
               </div>
               <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-xs text-amber-400 font-semibold">
                 <span>Abrir Materiales</span>
+                <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+              </div>
+            </button>
+
+            {/* LOOPA Nodes */}
+            <button
+              type="button"
+              data-testid="launcher-app-nodes"
+              onClick={() => {
+                onLaunchApp('nodes');
+                onClose();
+              }}
+              className="group bg-[#181b25] hover:bg-[#1f2430] border border-cyan-500/30 hover:border-cyan-500/70 rounded-xl p-4 text-left flex flex-col justify-between transition-all shadow-lg relative overflow-hidden"
+            >
+              <div className="absolute top-0 right-0 w-24 h-24 bg-cyan-500/5 rounded-full blur-xl"></div>
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <div className="w-10 h-10 rounded-lg bg-cyan-500/20 flex items-center justify-center text-cyan-400 group-hover:scale-110 transition-transform">
+                    <Workflow className="w-5 h-5" />
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                    Geometría Procedural
+                  </span>
+                </div>
+                <h3 className="text-sm font-bold text-white mb-1 group-hover:text-cyan-300 transition-colors">LOOPA Nodes</h3>
+                <p className="text-xs text-white/50 leading-relaxed">
+                  Grafos procedurales de nodos conectables, instanciación y deformación en tiempo real.
+                </p>
+              </div>
+              <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-xs text-cyan-400 font-semibold">
+                <span>Abrir Nodes</span>
                 <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
               </div>
             </button>

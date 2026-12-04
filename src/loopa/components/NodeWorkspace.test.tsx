@@ -1,0 +1,281 @@
+import { useState } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { createDefaultProceduralGraph } from "../core/nodes/nodeGraphTypes";
+import { evaluateProceduralNodeGraph } from "../core/nodes/evaluateNodeGraph";
+import { createMaterialAsset } from "../core/project/hierarchy";
+import type { SceneObjectData } from "../core/project/types";
+import { NodeWorkspace } from "./NodeWorkspace";
+import { NodeWorkspaceSplit } from "./NodeWorkspaceSplit";
+import { ProjectEcosystemLauncherModal } from "./ProjectEcosystemLauncherModal";
+
+if (!window.PointerEvent) {
+  class PointerEventForTests extends MouseEvent {
+    pointerId: number;
+
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 0;
+    }
+  }
+  Object.defineProperty(window, "PointerEvent", {
+    value: PointerEventForTests,
+  });
+}
+
+function makeProceduralObject(): SceneObjectData {
+  const graph = createDefaultProceduralGraph();
+  const evalRes = evaluateProceduralNodeGraph(graph);
+  return {
+    id: "proc-obj-1",
+    name: "Cubo Procedural",
+    objectType: "mesh",
+    primitiveType: "cube",
+    collectionId: "col_1",
+    mesh: evalRes.mesh!,
+    transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+    visible: true,
+    locked: false,
+    shading: "flat",
+    modifiers: [],
+    proceduralNodeGraph: graph,
+  };
+}
+
+describe("NodeWorkspace & NodeWorkspaceSplit", () => {
+  it("renders dual viewports (Mundo 3D + Editor de Nodos), resizes divider, and toggles 3D visibility", () => {
+    const obj = makeProceduralObject();
+    const mat = createMaterialAsset({ id: "mat-node-1", name: "Cian" });
+    render(
+      <NodeWorkspaceSplit
+        enabled
+        reserveTopLeftCorner
+        reserveTopLeftWrench
+        editor={
+          <NodeWorkspace
+            selectedObject={obj}
+            objects={[obj]}
+            materials={[mat]}
+            onSelectObject={vi.fn()}
+            onCreateProceduralObject={vi.fn()}
+            onUpdateObjectProceduralGraph={vi.fn()}
+            onPushNodeHistory={vi.fn()}
+          />
+        }
+      >
+        <main>Mundo 3D</main>
+      </NodeWorkspaceSplit>,
+    );
+
+    expect(screen.getByTestId("node-world-viewport")).toBeVisible();
+    expect(screen.getByTestId("node-editor-viewport")).toBeVisible();
+    expect(screen.getByText("Mundo 3D")).toBeVisible();
+    expect(screen.getAllByText("Cube")[0]).toBeVisible();
+    expect(screen.getAllByText("Transform Geometry")[0]).toBeVisible();
+    expect(screen.getAllByText("Subdivide Mesh")[0]).toBeVisible();
+    expect(screen.getAllByText("Group Output")[0]).toBeVisible();
+
+    const split = screen.getByTestId("node-workspace-split");
+    Object.defineProperty(split, "getBoundingClientRect", {
+      value: () =>
+        ({
+          left: 0,
+          right: 1000,
+          top: 0,
+          bottom: 600,
+          width: 1000,
+          height: 600,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect,
+    });
+
+    const divider = screen.getByTestId("node-workspace-divider");
+    fireEvent.pointerDown(divider, {
+      pointerId: 3,
+      button: 0,
+      clientX: 540,
+    });
+    fireEvent.pointerMove(divider, { pointerId: 3, clientX: 640 });
+    expect(divider).toHaveAttribute("aria-valuenow", "64");
+    fireEvent.pointerUp(divider, { pointerId: 3, clientX: 640 });
+
+    const toggleBtn = screen.getByTestId("node-toggle-3d-viewport");
+    fireEvent.click(toggleBtn);
+    expect(screen.getByTestId("node-world-viewport")).toHaveStyle({
+      display: "none",
+    });
+
+    fireEvent.click(screen.getByTestId("node-toggle-3d-viewport"));
+    expect(screen.getByTestId("node-world-viewport")).toHaveStyle({
+      display: "block",
+    });
+  });
+
+  it("switches procedural demo presets and notifies graph update", () => {
+    const obj = makeProceduralObject();
+    const onUpdateGraph = vi.fn();
+    render(
+      <NodeWorkspace
+        selectedObject={obj}
+        objects={[obj]}
+        materials={[]}
+        onSelectObject={vi.fn()}
+        onCreateProceduralObject={vi.fn()}
+        onUpdateObjectProceduralGraph={onUpdateGraph}
+        onPushNodeHistory={vi.fn()}
+      />,
+    );
+
+    const presetSelect = screen.getByLabelText("Plantillas procedurales");
+    fireEvent.change(presetSelect, { target: { value: "demo2" } });
+    expect(onUpdateGraph).toHaveBeenCalledTimes(1);
+    const [updatedObjId, updatedGraph, recordHistory] = onUpdateGraph.mock.calls[0];
+    expect(updatedObjId).toBe("proc-obj-1");
+    expect(recordHistory).toBe(true);
+    expect(updatedGraph.nodes.some((n: { type: string }) => n.type === "instance_on_points")).toBe(
+      true,
+    );
+  });
+
+  it("includes LOOPA Nodes in ProjectEcosystemLauncherModal", () => {
+    const onLaunchApp = vi.fn();
+    render(
+      <ProjectEcosystemLauncherModal
+        isOpen
+        project={{
+          id: "p1",
+          name: "Escena Procedural",
+          createdAt: 1,
+          updatedAt: 1,
+          objectCount: 1,
+          folderId: null,
+        }}
+        onClose={vi.fn()}
+        onLaunchApp={onLaunchApp}
+      />,
+    );
+
+    const nodesBtn = screen.getByTestId("launcher-app-nodes");
+    expect(nodesBtn).toBeVisible();
+    fireEvent.click(nodesBtn);
+    expect(onLaunchApp).toHaveBeenCalledWith("nodes");
+  });
+
+  it("supports tap-to-connect socket wiring and disconnecting selected cables", () => {
+    const initialObj = makeProceduralObject();
+    const initialLinkCount = initialObj.proceduralNodeGraph!.links.length;
+    const onUpdateSpy = vi.fn();
+    const onPushHistory = vi.fn();
+
+    const StatefulHarness = () => {
+      const [objState, setObjState] = useState(initialObj);
+      return (
+        <NodeWorkspace
+          selectedObject={objState}
+          objects={[objState]}
+          materials={[createMaterialAsset({ id: "mat-node-1", name: "Cian" })]}
+          onSelectObject={vi.fn()}
+          onCreateProceduralObject={vi.fn()}
+          onUpdateObjectProceduralGraph={(id, graph, recordHistory) => {
+            onUpdateSpy(id, graph, recordHistory);
+            setObjState((prev) => ({ ...prev, proceduralNodeGraph: graph }));
+          }}
+          onPushNodeHistory={onPushHistory}
+        />
+      );
+    };
+
+    render(<StatefulHarness />);
+
+    const viewport = screen.getByTestId("procedural-node-canvas-viewport");
+    const linkHits = document.querySelectorAll('[data-node-link-hit="true"]');
+    expect(linkHits.length).toBe(initialLinkCount);
+    fireEvent.pointerDown(linkHits[0], { pointerId: 10, button: 0, clientX: 50, clientY: 50 });
+    const disconnectBtn = screen.getByTestId("procedural-node-disconnect-link");
+    expect(disconnectBtn).toBeVisible();
+    fireEvent.click(disconnectBtn);
+
+    expect(onPushHistory).toHaveBeenCalledTimes(1);
+    expect(onUpdateSpy).toHaveBeenCalledTimes(1);
+    const [, graphAfterDisconnect] = onUpdateSpy.mock.calls[0];
+    expect(graphAfterDisconnect.links.length).toBe(initialLinkCount - 1);
+
+    const cubeNodeId = initialObj.proceduralNodeGraph!.nodes.find((n) => n.type === "cube")!.id;
+    const outputNodeId = initialObj.proceduralNodeGraph!.nodes.find((n) => n.type === "group_output")!.id;
+
+    const cubeOutSocket = document.querySelector(
+      `[data-node-output-socket="true"][data-node-id="${cubeNodeId}"][data-socket-id="geometry"]`,
+    ) as HTMLElement;
+    const outputInSocket = document.querySelector(
+      `[data-node-input-socket="true"][data-node-id="${outputNodeId}"][data-socket-id="geometry"]`,
+    ) as HTMLElement;
+    expect(cubeOutSocket).toBeTruthy();
+    expect(outputInSocket).toBeTruthy();
+
+    fireEvent.pointerDown(cubeOutSocket, { pointerId: 11, button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerUp(viewport, { pointerId: 11, button: 0, clientX: 100, clientY: 100 });
+    expect(screen.getByText(/toca un socket compatible/i)).toBeVisible();
+
+    fireEvent.pointerDown(outputInSocket, { pointerId: 12, button: 0, clientX: 200, clientY: 200 });
+    fireEvent.pointerUp(viewport, { pointerId: 12, button: 0, clientX: 200, clientY: 200 });
+
+    expect(onUpdateSpy).toHaveBeenCalledTimes(2);
+    const [, graphAfterWire] = onUpdateSpy.mock.calls[1];
+    expect(
+      graphAfterWire.links.some(
+        (l: { fromNodeId: string; toNodeId: string }) =>
+          l.fromNodeId === cubeNodeId && l.toNodeId === outputNodeId,
+      ),
+    ).toBe(true);
+  });
+
+  it("updates Set Material and Extrude Axis node parameters with history", () => {
+    const initialObj = makeProceduralObject();
+    const matA = createMaterialAsset({ id: "mat-a", name: "Acero" });
+    const matB = createMaterialAsset({ id: "mat-b", name: "Cobre" });
+    const onUpdateSpy = vi.fn();
+    const onPushHistory = vi.fn();
+
+    const StatefulHarness = () => {
+      const [objState, setObjState] = useState(initialObj);
+      return (
+        <NodeWorkspace
+          selectedObject={objState}
+          objects={[objState]}
+          materials={[matA, matB]}
+          onSelectObject={vi.fn()}
+          onCreateProceduralObject={vi.fn()}
+          onUpdateObjectProceduralGraph={(id, graph, recordHistory) => {
+            onUpdateSpy(id, graph, recordHistory);
+            setObjState((prev) => ({ ...prev, proceduralNodeGraph: graph }));
+          }}
+          onPushNodeHistory={onPushHistory}
+        />
+      );
+    };
+
+    render(<StatefulHarness />);
+
+    const addSelect = screen.getByLabelText("Tipo de nodo procedural para añadir");
+    fireEvent.change(addSelect, { target: { value: "set_material" } });
+    fireEvent.change(addSelect, { target: { value: "extrude_mesh" } });
+
+    const matSelect = screen.getByLabelText("Material asignado");
+    fireEvent.change(matSelect, { target: { value: "mat-b" } });
+
+    const axisSelect = screen.getByLabelText("Extrude Axis");
+    fireEvent.change(axisSelect, { target: { value: "z" } });
+
+    const lastCall = onUpdateSpy.mock.calls.at(-1);
+    expect(lastCall).toBeDefined();
+    const updatedGraph = lastCall![1];
+    const matNode = updatedGraph.nodes.find((n: { type: string }) => n.type === "set_material");
+    const extrudeNode = updatedGraph.nodes.find((n: { type: string }) => n.type === "extrude_mesh");
+    expect(matNode.params.material).toBe("mat-b");
+    expect(extrudeNode.params.axis).toBe("z");
+    expect(onPushHistory).toHaveBeenCalled();
+  });
+});
+

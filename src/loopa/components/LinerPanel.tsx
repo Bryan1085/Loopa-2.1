@@ -32,6 +32,7 @@ import {
   Cone,
   Cylinder,
   Torus,
+  Workflow,
   X,
   ArrowRightLeft,
 } from 'lucide-react';
@@ -205,6 +206,9 @@ function getObjectIcon(obj: SceneObjectData) {
       return <Crosshair className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" />;
     case 'mesh':
     default:
+      if (obj.proceduralNodeGraph) {
+        return <Workflow className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />;
+      }
       switch (obj.primitiveType) {
         case 'plane':
           return <Square className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />;
@@ -774,13 +778,20 @@ export const LinerPanel: React.FC<LinerPanelProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <span
-                        className={`text-xs font-medium truncate ${
-                          isSelected ? 'text-[#f3f4f6]' : 'text-[#c4c9d4]'
-                        } ${!obj.visible ? 'opacity-45 line-through' : ''}`}
-                      >
-                        {obj.name}
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span
+                          className={`text-xs font-medium truncate ${
+                            isSelected ? 'text-[#f3f4f6]' : 'text-[#c4c9d4]'
+                          } ${!obj.visible ? 'opacity-45 line-through' : ''}`}
+                        >
+                          {obj.name}
+                        </span>
+                        {obj.objectType === 'mesh' && obj.proceduralNodeGraph && (
+                          <span className="px-1 py-0.2 rounded bg-[#102536] border border-[#38bdf8]/40 text-[#7dd3fc] text-[9px] font-semibold shrink-0">
+                            Nodos
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
 

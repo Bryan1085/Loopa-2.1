@@ -9,6 +9,7 @@ import {
   RadialSlotList,
   WorkspaceToolRadialLayouts,
 } from '../radial/radialActions';
+import type { ProceduralNodeGraph } from '../nodes/nodeGraphTypes';
 
 export type {
   ProportionalEditingSettings,
@@ -243,6 +244,7 @@ export interface SceneObjectData {
   instanceMaterialOverride?: boolean;
   shading?: ObjectShadingMode;
   modifiers: ModifierSlot[];
+  proceduralNodeGraph?: ProceduralNodeGraph;
   referenceImage?: ReferenceImageData;
   light?: LightData;
 }

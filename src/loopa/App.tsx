@@ -23,6 +23,15 @@ import { ProjectGallery } from './components/ProjectGallery';
 import { ProjectModal, ProjectModalMode } from './components/ProjectModal';
 import { MaterialNodeViewport } from './components/MaterialNodeViewport';
 import { MaterialWorkspaceSplit } from './components/MaterialWorkspaceSplit';
+import {
+  getDemoProceduralGraph,
+  NodeWorkspace,
+} from './components/NodeWorkspace';
+import { NodeWorkspaceSplit } from './components/NodeWorkspaceSplit';
+import type {
+  NodeEditorCanvasHandle,
+  NodeEditorInteractionMode,
+} from './components/NodeEditorCanvas';
 import { SculptDualViewportSplit } from './components/SculptDualViewportSplit';
 import { SettingsModal, SettingsTabId } from './components/SettingsModal';
 import { TimelapseModal } from './components/TimelapseModal';
@@ -57,6 +66,7 @@ import { inspectStlBuffer, parseStlBuffer } from './core/io/stlImport';
 import { exportObjectsToGlb } from './core/io/glbExport';
 import { parseGlbBuffer } from './core/io/glbImport';
 import { evaluateObjectsForExport } from './core/modifiers/evaluateModifiers';
+import { createDefaultProceduralGraph } from './core/nodes/nodeGraphTypes';
 import {
   SidebarModuleId,
   ToolbarLayoutPreferences,
@@ -185,10 +195,16 @@ export default function App() {
     useState<TouchModifierState>(EMPTY_MODIFIER_STATE);
   const [materialNodeEffectiveMods, setMaterialNodeEffectiveMods] =
     useState<TouchModifierState>(EMPTY_MODIFIER_STATE);
+  const [nodeEffectiveMods, setNodeEffectiveMods] =
+    useState<TouchModifierState>(EMPTY_MODIFIER_STATE);
+  const [nodeInteractionMode, setNodeInteractionMode] =
+    useState<NodeEditorInteractionMode>('select');
+  const [nodeSelectionCount, setNodeSelectionCount] = useState(0);
   const [sculptSecondViewportVisible, setSculptSecondViewportVisible] =
     useState(true);
   const viewportRef = useRef<Viewport3DHandle | null>(null);
   const secondaryViewportRef = useRef<Viewport3DHandle | null>(null);
+  const nodeWorkspaceRef = useRef<NodeEditorCanvasHandle | null>(null);
   const uvWorkspaceRef = useRef<UVWorkspaceHandle | null>(null);
   const preUvWorkModeRef = useRef<WorkMode | null>(null);
   const [uvQuickState, setUvQuickState] = useState<UVQuickAccessState | null>(
@@ -239,7 +255,7 @@ export default function App() {
   activeViewRef.current = activeView;
   const captureVisibleThumbnail = useCallback((): string | null => {
     const view = activeViewRef.current;
-    if (view !== 'layout' && view !== 'materials') return null;
+    if (view !== 'layout' && view !== 'materials' && view !== 'nodes') return null;
     return viewportRef.current?.captureThumbnail() ?? null;
   }, []);
 
@@ -954,6 +970,7 @@ export default function App() {
     if (activeView === 'gallery') return null;
     if (activeView === 'uv_editing') return 'uvs';
     if (activeView === 'materials') return 'materials';
+    if (activeView === 'nodes') return 'nodes';
     if (activeView === 'layout') {
       return store.workMode === 'sculpt' ? 'sculpt' : modelingAppId;
     }
@@ -1035,7 +1052,9 @@ export default function App() {
       } else {
         if (
           activeView === 'uv_editing' &&
-          (nextWorkspace === 'layout' || nextWorkspace === 'materials') &&
+          (nextWorkspace === 'layout' ||
+            nextWorkspace === 'materials' ||
+            nextWorkspace === 'nodes') &&
           preUvWorkModeRef.current === 'object' &&
           store.workMode === 'edit'
         ) {
@@ -1044,6 +1063,9 @@ export default function App() {
         preUvWorkModeRef.current = null;
         if (nextWorkspace === 'timelapse') {
           void store.refreshTimelapseMeta(store.project.id);
+        }
+        if (nextWorkspace === 'nodes') {
+          store.ensureProceduralObjectInScene();
         }
       }
       setActiveView(nextWorkspace);
@@ -1078,7 +1100,13 @@ export default function App() {
       } else if (appId === 'materials') {
         handleChangeWorkspace('materials');
       } else if (appId === 'nodes') {
+        const comingFromGallery = activeView === 'gallery';
         handleChangeWorkspace('nodes');
+        if (comingFromGallery) {
+          window.requestAnimationFrame(() => {
+            viewportRef.current?.resetCamera();
+          });
+        }
       }
     },
     [activeView, enterModelerWithResetCamera, handleChangeWorkspace, store],
@@ -1598,7 +1626,9 @@ export default function App() {
   }, [activeNgonSubdivAlert, dismissedNgonKey]);
 
   const isViewportVisible =
-    activeView === 'layout' || activeView === 'materials';
+    activeView === 'layout' ||
+    activeView === 'materials' ||
+    activeView === 'nodes';
 
   const combinedEffectiveModifiers = useMemo<TouchModifierState>(
     () =>
@@ -1608,12 +1638,23 @@ export default function App() {
             ctrl: materialNodeEffectiveMods.ctrl || effectiveModifiers.ctrl,
             alt: materialNodeEffectiveMods.alt || effectiveModifiers.alt,
           }
-        : effectiveModifiers,
-    [activeView, effectiveModifiers, materialNodeEffectiveMods],
+        : activeView === 'nodes'
+          ? {
+              shift: nodeEffectiveMods.shift || effectiveModifiers.shift,
+              ctrl: nodeEffectiveMods.ctrl || effectiveModifiers.ctrl,
+              alt: nodeEffectiveMods.alt || effectiveModifiers.alt,
+            }
+          : effectiveModifiers,
+    [
+      activeView,
+      effectiveModifiers,
+      materialNodeEffectiveMods,
+      nodeEffectiveMods,
+    ],
   );
 
   const radialBoundsClass = useMemo(() => {
-    if (activeView === 'layout') {
+    if (activeView === 'layout' || activeView === 'nodes') {
       const leftClass =
         toolbarPrefs.leftToolbarMode === 'expanded'
           ? 'left-[218px] sm:left-[234px]'
@@ -1953,14 +1994,62 @@ export default function App() {
         />
       )}
 
-      {/* Visor 3D Persistente compartido por Layout y Editor de materiales */}
+      {/* Visor 3D Persistente compartido por Layout, Materiales y LOOPA Nodes */}
       <div
         className={`flex-1 min-h-0 flex overflow-hidden ${
           isViewportVisible ? '' : 'hidden'
         }`}
       >
-        {activeView === 'layout' && (
+        {(activeView === 'layout' || activeView === 'nodes') && (
           <LeftToolSidebar
+            activeAppId={activeAppId ?? 'modeler'}
+            nodeTools={
+              activeView === 'nodes'
+                ? {
+                    interactionMode: nodeInteractionMode,
+                    hasSelectedNodes: nodeSelectionCount > 0,
+                    onSetInteractionMode: (mode) => {
+                      setNodeInteractionMode(mode);
+                      nodeWorkspaceRef.current?.setInteractionMode(mode);
+                    },
+                    onOrganizeNodes: () =>
+                      nodeWorkspaceRef.current?.organizeNodes(),
+                    onCenterGraph: () =>
+                      nodeWorkspaceRef.current?.centerGraph(),
+                    onFitGraph: () => nodeWorkspaceRef.current?.fitGraph(),
+                    onDuplicateNodes: () =>
+                      nodeWorkspaceRef.current?.duplicateSelection(),
+                    onDeleteNodes: () =>
+                      nodeWorkspaceRef.current?.removeSelectedNodes(),
+                    onOpenAddNode: () =>
+                      nodeWorkspaceRef.current?.openAddNodePopup(),
+                    onLoadDemo: (demo) => {
+                      const nextGraph = getDemoProceduralGraph(demo);
+                      if (
+                        store.selectedObject &&
+                        store.selectedObject.objectType === 'mesh' &&
+                        store.selectedObject.proceduralNodeGraph
+                      ) {
+                        store.updateObjectProceduralGraph(
+                          store.selectedObject.id,
+                          nextGraph,
+                          true,
+                        );
+                      } else {
+                        store.createProceduralObject(
+                          nextGraph,
+                          'Geometría Procedural',
+                        );
+                      }
+                    },
+                    onCreateProceduralObject: () =>
+                      store.createProceduralObject(
+                        createDefaultProceduralGraph(),
+                        'Geometría Procedural',
+                      ),
+                  }
+                : undefined
+            }
             displayMode={toolbarPrefs.leftToolbarMode}
             barhomeVisible={toolbarPrefs.barhomeVisible}
             moduleOrder={toolbarPrefs.moduleOrder}
@@ -2119,6 +2208,30 @@ export default function App() {
             />
           }
         >
+        <NodeWorkspaceSplit
+          enabled={activeView === 'nodes'}
+          reserveTopLeftCorner={!toolbarPrefs.barhomeVisible}
+          reserveTopLeftWrench={toolbarPrefs.leftToolbarMode === 'hidden'}
+          editor={
+            <NodeWorkspace
+              ref={nodeWorkspaceRef}
+              selectedObject={store.selectedObject}
+              objects={store.renderedObjects}
+              materials={store.materials}
+              screenModifiers={store.screenModifiers}
+              onEffectiveModifiersChange={setNodeEffectiveMods}
+              interactionMode={nodeInteractionMode}
+              onInteractionModeChange={setNodeInteractionMode}
+              onSelectionCountChange={setNodeSelectionCount}
+              onSelectObject={store.selectObject}
+              onCreateProceduralObject={store.createProceduralObject}
+              onUpdateObjectProceduralGraph={store.updateObjectProceduralGraph}
+              onPushNodeHistory={store.pushProceduralNodeHistorySnapshot}
+              onUndo={() => store.undo(true)}
+              onRedo={() => store.redo(true)}
+            />
+          }
+        >
         <SculptDualViewportSplit
           enabled={activeView === 'layout' && store.workMode === 'sculpt'}
           secondVisible={sculptSecondViewportVisible}
@@ -2267,15 +2380,20 @@ export default function App() {
           ref={viewportRef}
           viewportProfile={activeView === 'materials' ? 'materials' : 'modeler'}
           viewportLabel={
-            activeView === 'layout' && store.workMode === 'sculpt'
-              ? 'Visor 1'
-              : undefined
+            activeView === 'nodes'
+              ? 'Mundo 3D'
+              : activeView === 'layout' && store.workMode === 'sculpt'
+                ? 'Visor 1'
+                : undefined
           }
           reserveTopLeftCorner={!toolbarPrefs.barhomeVisible}
           reserveTopLeftWrench={
-            activeView === 'layout' && toolbarPrefs.leftToolbarMode === 'hidden'
+            (activeView === 'layout' || activeView === 'nodes') &&
+            toolbarPrefs.leftToolbarMode === 'hidden'
           }
-          allowModifierComboMenus={activeView !== 'materials'}
+          allowModifierComboMenus={
+            activeView !== 'materials' && activeView !== 'nodes'
+          }
           objects={store.renderedObjects}
           materials={store.materials}
           selectedObject={store.selectedObject}
@@ -2407,11 +2525,14 @@ export default function App() {
           }
         />
         </SculptDualViewportSplit>
+        </NodeWorkspaceSplit>
         </MaterialWorkspaceSplit>
 
         {/* D. LINER: Panel lateral de jerarquía y modificadores */}
         {renderLinerPanel(
-          (activeView === 'layout' || activeView === 'materials') &&
+          (activeView === 'layout' ||
+            activeView === 'materials' ||
+            activeView === 'nodes') &&
             toolbarPrefs.linerVisible,
         )}
       </div>
@@ -2419,7 +2540,9 @@ export default function App() {
         {/* Menús radiales y control flotante de modificadores */}
         {activeView !== 'gallery' &&
           (store.settings.touch.floatingMenuEnabled ||
-            ((activeView === 'layout' || activeView === 'materials') &&
+            ((activeView === 'layout' ||
+              activeView === 'materials' ||
+              activeView === 'nodes') &&
               store.settings.touch.modifierPanelEnabled)) &&
           !store.operatorSession && (
             <FloatingRadialPair

@@ -5,6 +5,7 @@ import { createCubeMesh, createPrimitiveMesh, PRIMITIVE_LABELS } from '../mesh/p
 import { normalizeModifierSlot } from '../modifiers/types';
 import { generateTemplateThumbnailDataUrl } from './thumbnail';
 import { normalizeMaterialNodeGraph } from '../materials/nodeGraph';
+import { normalizeProceduralNodeGraph } from '../nodes/nodeGraphTypes';
 import {
   CollectionData,
   LightData,
@@ -82,6 +83,7 @@ export function resolveEffectiveObjectData(
     mesh: source.mesh,
     modifiers: source.modifiers,
     multires: source.multires,
+    ...(source.proceduralNodeGraph ? { proceduralNodeGraph: source.proceduralNodeGraph } : {}),
     shading: source.shading ?? obj.shading,
     materialId: obj.instanceMaterialOverride ? obj.materialId : source.materialId,
     material: obj.instanceMaterialOverride ? obj.material : source.material,
@@ -144,6 +146,7 @@ export function promoteInstanceOnSourceDeletion(
         modifiers: sourceData.modifiers,
         shading: sourceData.shading ?? obj.shading,
         ...(sourceData.multires ? { multires: sourceData.multires } : {}),
+        ...(sourceData.proceduralNodeGraph ? { proceduralNodeGraph: sourceData.proceduralNodeGraph } : {}),
         materialId: keepOverrideMat ? obj.materialId : sourceData.materialId,
         material: keepOverrideMat ? obj.material : sourceData.material,
       };
@@ -1123,6 +1126,11 @@ export function normalizeProjectHierarchy(raw: unknown): ProjectData | null {
               ];
             }
 
+            const normalizedNodeGraph =
+              objectType === 'mesh' && o.proceduralNodeGraph
+                ? normalizeProceduralNodeGraph(o.proceduralNodeGraph)
+                : null;
+
             return {
               ...o,
               transform: migratedTransform,
@@ -1135,6 +1143,7 @@ export function normalizeProjectHierarchy(raw: unknown): ProjectData | null {
               locked: typeof o.locked === 'boolean' ? o.locked : false,
               modifiers: normalizedModifiers,
               ...(normalizedMultires ? { multires: normalizedMultires } : {}),
+              ...(normalizedNodeGraph ? { proceduralNodeGraph: normalizedNodeGraph } : {}),
               ...(migratedRef ? { referenceImage: migratedRef } : {}),
               ...(normalizedLight ? { light: normalizedLight } : {}),
             };

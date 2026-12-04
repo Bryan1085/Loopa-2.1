@@ -282,6 +282,7 @@ export const FloatingRadialPair: React.FC<FloatingRadialPairProps> = ({
   );
   const showModifierMenu =
     (activeWorkspace === 'materials' ||
+      activeWorkspace === 'nodes' ||
       (activeWorkspace === 'layout' && workMode !== 'sculpt')) &&
     touchSettings.modifierPanelEnabled &&
     visibleModifierKeys.length > 0;
@@ -508,7 +509,9 @@ export const FloatingRadialPair: React.FC<FloatingRadialPairProps> = ({
         </>
       )}
 
-      {activeMenu === 'modifiers' && activeWorkspace !== 'materials' && (
+      {activeMenu === 'modifiers' &&
+        activeWorkspace !== 'materials' &&
+        activeWorkspace !== 'nodes' && (
         <div
           aria-hidden="true"
           className="absolute inset-0 z-20 pointer-events-auto"
