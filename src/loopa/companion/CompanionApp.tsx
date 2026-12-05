@@ -30,7 +30,16 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { ModifierType, ObjectTransform, WorkMode } from '../core/project/types';
+import type {
+  ModifierType,
+  ObjectTransform,
+  SculptBrushType,
+  WorkMode,
+} from '../core/project/types';
+import type { PrimitiveType } from '../core/mesh/primitives';
+import { LOOPA_APPS, LOOPA_APP_ORDER } from '../core/ecosystem/apps';
+import type { LoopaAppId } from '../core/ecosystem/types';
+import { LoopaAppIcon } from '../components/ecosystem/LoopaAppIcon';
 import type { BooleanOperation } from '../core/modifiers/booleanModifier';
 import { LoopaSymbol } from '../components/BrandLogo';
 import {
@@ -48,8 +57,10 @@ import type {
   CompanionObjectSummary,
   CompanionProjectSnapshot,
 } from './protocol';
+import { CompanionViewport3D } from './CompanionViewport3D';
+import type { CompanionMeshPreview } from './meshPreview';
 
-type CompanionTab = 'liner' | 'tools' | 'transform' | 'modifiers';
+type CompanionTab = 'viewer' | 'liner' | 'tools' | 'transform' | 'modifiers';
 
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
@@ -86,6 +97,31 @@ const EDIT_OPERATORS: {
   { id: 'loop_cut', label: 'Loop Cut', Icon: Scissors },
 ];
 
+const SCULPT_BRUSHES: { id: SculptBrushType; label: string }[] = [
+  { id: 'draw', label: 'Draw' },
+  { id: 'clay', label: 'Clay' },
+  { id: 'inflate', label: 'Inflate' },
+  { id: 'smooth', label: 'Smooth' },
+  { id: 'crease', label: 'Crease' },
+  { id: 'flatten', label: 'Flatten' },
+  { id: 'pinch', label: 'Pinch' },
+  { id: 'grab', label: 'Grab' },
+  { id: 'draw_sharp', label: 'Draw Sharp' },
+  { id: 'clay_strips', label: 'Clay Strips' },
+];
+
+const PRIMITIVES: { id: PrimitiveType; label: string }[] = [
+  { id: 'cube', label: 'Cubo' },
+  { id: 'plane', label: 'Plano' },
+  { id: 'uv_sphere', label: 'Esfera' },
+  { id: 'cylinder', label: 'Cilindro' },
+  { id: 'cone', label: 'Cono' },
+  { id: 'torus', label: 'Toro' },
+  { id: 'circle', label: 'Círculo' },
+  { id: 'pyramid', label: 'Pirámide' },
+  { id: 'suzanne', label: 'Suzanne' },
+];
+
 function roundDisplay(val: number, decimals = 2): number {
   const factor = Math.pow(10, decimals);
   return Math.round(val * factor) / factor;
@@ -94,6 +130,9 @@ function roundDisplay(val: number, decimals = 2): number {
 export default function CompanionApp() {
   const [status, setStatus] = useState<CompanionConnectionStatus>('disconnected');
   const [snapshot, setSnapshot] = useState<CompanionProjectSnapshot | null>(null);
+  const [meshPreviews, setMeshPreviews] = useState<
+    Map<string, CompanionMeshPreview>
+  >(() => new Map());
   const [hostName, setHostName] = useState<string>('LOOPA 2.1');
   const [activeTab, setActiveTab] = useState<CompanionTab>('liner');
   const [pairingInput, setPairingInput] = useState('');
@@ -164,6 +203,13 @@ export default function CompanionApp() {
       onSnapshot: (nextSnapshot) => {
         setSnapshot(nextSnapshot);
         setDraftTransform(null);
+      },
+      onMeshPreview: (preview) => {
+        setMeshPreviews((current) => {
+          const next = new Map(current);
+          next.set(preview.objectId, preview);
+          return next;
+        });
       },
       onCommandResult: (result) => {
         if (!result.ok && result.error) {
@@ -307,6 +353,28 @@ export default function CompanionApp() {
     );
   }, [snapshot]);
 
+  useEffect(() => {
+    if (!snapshot) {
+      setMeshPreviews(new Map());
+      return;
+    }
+
+    const visibleMeshIds = new Set(
+      snapshot.objects
+        .filter((object) => object.objectType === 'mesh' && object.visible)
+        .map((object) => object.id),
+    );
+    setMeshPreviews((current) => {
+      const next = new Map(
+        [...current].filter(([objectId]) => visibleMeshIds.has(objectId)),
+      );
+      const unchanged =
+        next.size === current.size &&
+        [...current.keys()].every((objectId) => next.has(objectId));
+      return unchanged ? current : next;
+    });
+  }, [snapshot]);
+
   const effectiveTransform = draftTransform ?? selectedObject?.transform ?? null;
 
   const updateTransformLive = (
@@ -334,6 +402,7 @@ export default function CompanionApp() {
     saveCompanionCredentials(null);
     clientRef.current?.disconnect();
     setSnapshot(null);
+    setMeshPreviews(new Map());
     setDraftTransform(null);
     setErrorMsg(null);
   };
@@ -573,6 +642,19 @@ export default function CompanionApp() {
           </div>
         ) : (
           <>
+            {activeTab === 'viewer' && (
+              <section data-testid="companion-tab-viewer" className="space-y-3">
+                <CompanionViewport3D
+                  objects={snapshot.objects}
+                  previews={meshPreviews}
+                  selectedObjectId={snapshot.toolState.selectedObjectId}
+                />
+                <p className="px-1 text-[11px] leading-relaxed text-[#8e95a2]">
+                  Visor sincronizado de solo lectura. Orbita arrastrando, pellizca para zoom y usa dos dedos para desplazar.
+                </p>
+              </section>
+            )}
+
             {/* 1. LINER */}
             {activeTab === 'liner' && (
               <section data-testid="companion-tab-liner" className="space-y-2.5">
@@ -762,126 +844,11 @@ export default function CompanionApp() {
 
             {/* 2. HERRAMIENTAS */}
             {activeTab === 'tools' && (
-              <section data-testid="companion-tab-tools" className="space-y-4">
-                <div className="rounded-xl bg-[#181a1f] border border-[#2b2e36] p-3.5 space-y-2.5">
-                  <div className="text-xs font-semibold text-white">
-                    Modo de trabajo
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        { id: 'object', label: 'Objeto' },
-                        { id: 'edit', label: 'Edición' },
-                        { id: 'sculpt', label: 'Esculpido' },
-                      ] as { id: WorkMode; label: string }[]
-                    ).map((mode) => {
-                      const active = snapshot.toolState.workMode === mode.id;
-                      const blockedByProcedural =
-                        (mode.id === 'edit' || mode.id === 'sculpt') &&
-                        Boolean(selectedObject?.isProcedural);
-                      return (
-                        <button
-                          key={mode.id}
-                          type="button"
-                          disabled={blockedByProcedural}
-                          onClick={() =>
-                            sendCommand({
-                              type: 'TOGGLE_WORK_MODE',
-                              workMode: mode.id,
-                            })
-                          }
-                          className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors ${
-                            blockedByProcedural
-                              ? 'opacity-40 cursor-not-allowed bg-[#14161b] border-[#262932] text-[#7c8391]'
-                              : active
-                                ? 'bg-[#16261a] border-[#5ecd6e] text-[#5ecd6e]'
-                                : 'bg-[#22252d] border-[#323640] text-[#e4e6eb]'
-                          }`}
-                        >
-                          {mode.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {selectedObject?.isProcedural && (
-                    <p className="text-[11px] text-[#7dd3fc]">
-                      Geometría procedural activa: Edición y Esculpido están protegidos. Modifica desde LOOPA Nodes.
-                    </p>
-                  )}
-                </div>
-
-                <div className="rounded-xl bg-[#181a1f] border border-[#2b2e36] p-3.5 space-y-2.5">
-                  <div className="text-xs font-semibold text-white">
-                    Herramientas de transformación
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {TRANSFORM_TOOLS.map(({ id, label, Icon }) => {
-                      const active = snapshot.toolState.activeTool === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          data-testid={`companion-tool-${id}`}
-                          onClick={() =>
-                            sendCommand({ type: 'SET_TOOL', tool: id })
-                          }
-                          className={`min-h-[52px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-2.5 transition-colors ${
-                            active
-                              ? 'bg-[#16261a] border-[#5ecd6e] text-[#5ecd6e]'
-                              : 'bg-[#22252d] hover:bg-[#2a2e38] border-[#323640] text-[#e4e6eb]'
-                          }`}
-                        >
-                          <Icon className="w-4 h-4 shrink-0" />
-                          <span>{label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="rounded-xl bg-[#181a1f] border border-[#2b2e36] p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-white">
-                      Operadores de malla
-                    </span>
-                    <span className="text-[10px] text-[#8e95a2]">
-                      {snapshot.toolState.workMode === 'edit'
-                        ? 'Modo Edición activo'
-                        : 'Requiere Modo Edición'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {EDIT_OPERATORS.map(({ id, label, Icon }) => {
-                      const available =
-                        snapshot.toolState.workMode === 'edit' &&
-                        Boolean(selectedObject) &&
-                        !selectedObject?.isProcedural &&
-                        !selectedObject?.locked;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          disabled={!available}
-                          onClick={() =>
-                            sendCommand({
-                              type: 'START_EDIT_OPERATOR',
-                              operator: id,
-                            })
-                          }
-                          className={`min-h-[48px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 transition-colors ${
-                            available
-                              ? 'bg-[#22252d] hover:bg-[#2c313b] border-[#343a47] text-[#e4e6eb]'
-                              : 'bg-[#14161b] border-[#262932] text-[#6e7685] opacity-55 cursor-not-allowed'
-                          }`}
-                        >
-                          <Icon className="w-4 h-4 text-[#5ecd6e] shrink-0" />
-                          <span>{label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </section>
+              <CompanionSuiteToolbar
+                snapshot={snapshot}
+                selectedObject={selectedObject}
+                sendCommand={sendCommand}
+              />
             )}
 
             {/* 3. PROPIEDADES / TRANSFORMACIÓN */}
@@ -1112,13 +1079,14 @@ export default function CompanionApp() {
       {/* Bottom Tab Navigation */}
       <nav
         aria-label="Navegación Companion"
-        className="shrink-0 bg-[#181a1f] border-t border-[#2b2e36] grid grid-cols-4 gap-1 p-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+        className="shrink-0 bg-[#181a1f] border-t border-[#2b2e36] grid grid-cols-5 gap-1 p-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
       >
         {(
           [
+            { id: 'viewer', label: 'Vista', Icon: Eye },
             { id: 'liner', label: 'Liner', Icon: Layers },
-            { id: 'tools', label: 'Herram.', Icon: Wrench },
-            { id: 'transform', label: 'Transform', Icon: SlidersHorizontal },
+            { id: 'tools', label: 'Apps', Icon: Wrench },
+            { id: 'transform', label: 'Transform.', Icon: SlidersHorizontal },
             { id: 'modifiers', label: 'Modif.', Icon: Smartphone },
           ] as { id: CompanionTab; label: string; Icon: React.FC<{ className?: string }> }[]
         ).map(({ id, label, Icon }) => {
@@ -1144,6 +1112,523 @@ export default function CompanionApp() {
     </div>
   );
 }
+
+interface CompanionSuiteToolbarProps {
+  snapshot: CompanionProjectSnapshot;
+  selectedObject: CompanionObjectSummary | null;
+  sendCommand: (action: CompanionCommandAction) => void;
+}
+
+const APP_SHORT_NAMES: Record<LoopaAppId, string> = {
+  modeler: 'Model',
+  sculpt: 'Sculpt',
+  uvs: 'UVs',
+  materials: 'Mat.',
+  nodes: 'Nodes',
+};
+
+const TOOL_BUTTON =
+  'min-h-10 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors touch-manipulation';
+const TOOL_BUTTON_ACTIVE =
+  'bg-[#16261a] border-[#5ecd6e] text-[#5ecd6e]';
+const TOOL_BUTTON_IDLE =
+  'bg-[#22252d] border-[#343a47] text-[#e4e6eb]';
+
+const CompanionSuiteToolbar: React.FC<CompanionSuiteToolbarProps> = ({
+  snapshot,
+  selectedObject,
+  sendCommand,
+}) => {
+  const activeApp = snapshot.toolState.activeAppId ?? 'modeler';
+  const selectedMeshIsLocked =
+    !selectedObject ||
+    selectedObject.objectType !== 'mesh' ||
+    selectedObject.locked ||
+    selectedObject.isProcedural;
+
+  const panel = (title: string, content: React.ReactNode) => (
+    <section className="rounded-xl border border-[#2b2e36] bg-[#181a1f] p-3.5 space-y-2.5">
+      <h3 className="text-xs font-semibold text-white">{title}</h3>
+      {content}
+    </section>
+  );
+
+  const sendWorkMode = (mode: WorkMode) => {
+    sendCommand({ type: 'TOGGLE_WORK_MODE', workMode: mode });
+  };
+
+  const modeButton = (mode: WorkMode, label: string) => (
+    <button
+      key={mode}
+      type="button"
+      disabled={
+        (mode === 'edit' || mode === 'sculpt') && selectedMeshIsLocked
+      }
+      aria-pressed={snapshot.toolState.workMode === mode}
+      onClick={() => sendWorkMode(mode)}
+      className={`${TOOL_BUTTON} ${
+        snapshot.toolState.workMode === mode
+          ? TOOL_BUTTON_ACTIVE
+          : TOOL_BUTTON_IDLE
+      } disabled:opacity-40`}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <section data-testid="companion-tab-tools" className="space-y-3">
+      {panel(
+        'Suite LOOPA',
+        <div className="grid grid-cols-5 gap-1">
+          {LOOPA_APP_ORDER.map((appId) => (
+            <button
+              key={appId}
+              type="button"
+              data-testid={`companion-app-${appId}`}
+              aria-pressed={activeApp === appId}
+              onClick={() => sendCommand({ type: 'SWITCH_APP', appId })}
+              className={`min-h-[54px] rounded-lg border flex flex-col items-center justify-center gap-1 text-[9px] font-semibold ${
+                activeApp === appId
+                  ? TOOL_BUTTON_ACTIVE
+                  : TOOL_BUTTON_IDLE
+              }`}
+            >
+              <LoopaAppIcon appId={appId} className="h-4 w-4" />
+              <span>{APP_SHORT_NAMES[appId]}</span>
+            </button>
+          ))}
+        </div>,
+      )}
+
+      {activeApp === 'modeler' && (
+        <>
+          {panel(
+            'Modo de trabajo',
+            <div className="grid grid-cols-2 gap-2">
+              {modeButton('object', 'Objeto')}
+              {modeButton('edit', 'Edición')}
+            </div>,
+          )}
+          {panel(
+            'Transformación',
+            <div className="grid grid-cols-2 gap-2">
+              {TRANSFORM_TOOLS.map(({ id, label, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`companion-tool-${id}`}
+                  aria-pressed={snapshot.toolState.activeTool === id}
+                  onClick={() => sendCommand({ type: 'SET_TOOL', tool: id })}
+                  className={`${TOOL_BUTTON} flex items-center justify-center gap-2 ${
+                    snapshot.toolState.activeTool === id
+                      ? TOOL_BUTTON_ACTIVE
+                      : TOOL_BUTTON_IDLE
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  {label}
+                </button>
+              ))}
+            </div>,
+          )}
+          {snapshot.toolState.workMode === 'edit' &&
+            panel(
+              'Selección de malla',
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ['vertex', 'Vértices'],
+                    ['edge', 'Aristas'],
+                    ['face', 'Caras'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={snapshot.toolState.editSelectionMode === mode}
+                    onClick={() =>
+                      sendCommand({ type: 'SET_EDIT_SELECTION_MODE', mode })
+                    }
+                    className={`${TOOL_BUTTON} ${
+                      snapshot.toolState.editSelectionMode === mode
+                        ? TOOL_BUTTON_ACTIVE
+                        : TOOL_BUTTON_IDLE
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>,
+            )}
+          {panel(
+            'Añadir geometría',
+            <div className="grid grid-cols-3 gap-1.5">
+              {PRIMITIVES.map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() =>
+                    sendCommand({ type: 'ADD_PRIMITIVE', primitiveType: id })
+                  }
+                  className={`${TOOL_BUTTON} ${TOOL_BUTTON_IDLE}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>,
+          )}
+          {snapshot.toolState.workMode === 'edit' &&
+            panel(
+              'Operadores de malla',
+              <div className="grid grid-cols-2 gap-2">
+                {EDIT_OPERATORS.map(({ id, label, Icon }) => {
+                  const available =
+                    Boolean(selectedObject) &&
+                    !selectedObject?.isProcedural &&
+                    !selectedObject?.locked;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      disabled={!available}
+                      onClick={() =>
+                        sendCommand({ type: 'START_EDIT_OPERATOR', operator: id })
+                      }
+                      className={`${TOOL_BUTTON} flex items-center justify-center gap-1.5 ${
+                        available ? TOOL_BUTTON_IDLE : 'opacity-40'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5 text-[#5ecd6e]" />
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>,
+            )}
+        </>
+      )}
+
+      {activeApp === 'sculpt' && (
+        <>
+          {panel(
+            'Modo de escultura',
+            <div className="grid grid-cols-2 gap-2">
+              {modeButton('object', 'Objeto')}
+              {modeButton('sculpt', 'Esculpir')}
+            </div>,
+          )}
+          {panel(
+            'Pinceles',
+            <div className="grid grid-cols-2 gap-1.5">
+              {SCULPT_BRUSHES.map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={snapshot.toolState.sculptBrush === id}
+                  onClick={() => sendCommand({ type: 'SET_SCULPT_BRUSH', brush: id })}
+                  className={`${TOOL_BUTTON} ${
+                    snapshot.toolState.sculptBrush === id
+                      ? TOOL_BUTTON_ACTIVE
+                      : TOOL_BUTTON_IDLE
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>,
+          )}
+          {panel(
+            'Parámetros del pincel',
+            <div className="space-y-3">
+              <label className="flex items-center gap-3 text-[11px] text-[#cbd5e1]">
+                <span className="w-14">Radio</span>
+                <input
+                  type="range"
+                  min="0.05"
+                  max="5"
+                  step="0.05"
+                  value={snapshot.toolState.sculptRadius}
+                  onChange={(event) =>
+                    sendCommand({
+                      type: 'UPDATE_SCULPT_SETTINGS',
+                      patch: { radius: Number(event.currentTarget.value) },
+                    })
+                  }
+                  className="min-w-0 flex-1 accent-[#5ecd6e]"
+                />
+                <span className="w-10 text-right font-mono-tabular">
+                  {roundDisplay(snapshot.toolState.sculptRadius, 2)}
+                </span>
+              </label>
+              <label className="flex items-center gap-3 text-[11px] text-[#cbd5e1]">
+                <span className="w-14">Fuerza</span>
+                <input
+                  type="range"
+                  min="0.02"
+                  max="1"
+                  step="0.01"
+                  value={snapshot.toolState.sculptStrength}
+                  onChange={(event) =>
+                    sendCommand({
+                      type: 'UPDATE_SCULPT_SETTINGS',
+                      patch: { strength: Number(event.currentTarget.value) },
+                    })
+                  }
+                  className="min-w-0 flex-1 accent-[#5ecd6e]"
+                />
+                <span className="w-10 text-right font-mono-tabular">
+                  {roundDisplay(snapshot.toolState.sculptStrength, 2)}
+                </span>
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(['x', 'y', 'z'] as const).map((axis) => (
+                  <button
+                    key={axis}
+                    type="button"
+                    aria-pressed={snapshot.toolState.sculptSymmetry[axis]}
+                    onClick={() =>
+                      sendCommand({
+                        type: 'UPDATE_SCULPT_SETTINGS',
+                        patch: {
+                          symmetry: {
+                            [axis]: !snapshot.toolState.sculptSymmetry[axis],
+                          },
+                        },
+                      })
+                    }
+                    className={`${TOOL_BUTTON} uppercase ${
+                      snapshot.toolState.sculptSymmetry[axis]
+                        ? TOOL_BUTTON_ACTIVE
+                        : TOOL_BUTTON_IDLE
+                    }`}
+                  >
+                    Simetría {axis}
+                  </button>
+                ))}
+              </div>
+            </div>,
+          )}
+        </>
+      )}
+
+      {activeApp === 'uvs' && (
+        <>
+          {panel(
+            'Selección UV',
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  ['vertex', 'Vértices'],
+                  ['edge', 'Aristas'],
+                  ['face', 'Caras'],
+                  ['island', 'Islas'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => sendCommand({ type: 'SET_UV_SELECTION_MODE', mode })}
+                  className={`${TOOL_BUTTON} ${TOOL_BUTTON_IDLE}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>,
+          )}
+          {panel(
+            'Transformación 2D',
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['move', 'Mover'],
+                  ['rotate', 'Rotar'],
+                  ['scale', 'Escalar'],
+                ] as const
+              ).map(([tool, label]) => (
+                <button
+                  key={tool}
+                  type="button"
+                  onClick={() =>
+                    sendCommand({ type: 'SET_UV_TRANSFORM_TOOL', tool })
+                  }
+                  className={`${TOOL_BUTTON} ${TOOL_BUTTON_IDLE}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>,
+          )}
+          {panel(
+            'Desenvolver y empaquetar',
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  ['unwrap', 'Desenvolver'],
+                  ['planar', 'Planar'],
+                  ['cylindrical', 'Cilíndrica'],
+                  ['spherical', 'Esférica'],
+                ] as const
+              ).map(([projection, label]) => (
+                <button
+                  key={projection}
+                  type="button"
+                  disabled={!selectedObject || selectedObject.objectType !== 'mesh'}
+                  onClick={() => sendCommand({ type: 'UV_UNWRAP', projection })}
+                  className={`${TOOL_BUTTON} ${TOOL_BUTTON_IDLE} disabled:opacity-40`}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => sendCommand({ type: 'UV_PACK' })}
+                className={`${TOOL_BUTTON} ${TOOL_BUTTON_IDLE}`}
+              >
+                Empaquetar islas
+              </button>
+              <button
+                type="button"
+                onClick={() => sendCommand({ type: 'UV_TOGGLE_CHECKER' })}
+                className={`${TOOL_BUTTON} ${TOOL_BUTTON_IDLE}`}
+              >
+                Textura checker
+              </button>
+            </div>,
+          )}
+        </>
+      )}
+
+      {activeApp === 'materials' && (
+        <>
+          {panel(
+            'Vista de materiales',
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['solid', 'Sólido'],
+                  ['material', 'Material'],
+                  ['wireframe', 'Alambre'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={snapshot.toolState.displayMode === mode}
+                  onClick={() => sendCommand({ type: 'SET_DISPLAY_MODE', mode })}
+                  className={`${TOOL_BUTTON} ${
+                    snapshot.toolState.displayMode === mode
+                      ? TOOL_BUTTON_ACTIVE
+                      : TOOL_BUTTON_IDLE
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>,
+          )}
+          {panel(
+            'Materiales del proyecto',
+            snapshot.materials.length === 0 ? (
+              <p className="text-[11px] text-[#8e95a2]">No hay materiales disponibles.</p>
+            ) : (
+              <div className="space-y-2">
+                {snapshot.materials.map((material) => (
+                  <div
+                    key={material.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-[#111317] p-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        sendCommand({
+                          type: 'SELECT_MATERIAL',
+                          materialId: material.id,
+                        })
+                      }
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <span
+                        className="h-6 w-6 shrink-0 rounded border border-white/15"
+                        style={{ backgroundColor: material.baseColor }}
+                      />
+                      <span className="truncate text-[11px] font-semibold text-[#e4e6eb]">
+                        {material.name}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!selectedObject || selectedObject.objectType !== 'mesh'}
+                      onClick={() =>
+                        sendCommand({
+                          type: 'ASSIGN_MATERIAL',
+                          objectId: selectedObject!.id,
+                          materialId: material.id,
+                        })
+                      }
+                      className="min-h-9 rounded-lg border border-[#343a47] bg-[#22252d] px-2 text-[10px] font-semibold text-[#cbd5e1] disabled:opacity-40"
+                    >
+                      Asignar
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ),
+          )}
+        </>
+      )}
+
+      {activeApp === 'nodes' &&
+        panel(
+          'Herramientas de nodos',
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  ['select', 'Seleccionar'],
+                  ['move', 'Mover'],
+                  ['connect', 'Conectar'],
+                  ['cut', 'Cortar enlaces'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() =>
+                    sendCommand({
+                      type: 'SET_NODE_INTERACTION_MODE',
+                      mode,
+                    })
+                  }
+                  className={`${TOOL_BUTTON} ${TOOL_BUTTON_IDLE}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['NODE_OPEN_ADD_MENU', 'Añadir nodo'],
+                  ['NODE_FIT_GRAPH', 'Encuadrar'],
+                  ['NODE_ORGANIZE', 'Organizar'],
+                ] as const
+              ).map(([type, label]) => (
+                <button
+                  key={type}
+                  type="button"
+                  onClick={() => sendCommand({ type })}
+                  className={`${TOOL_BUTTON} ${TOOL_BUTTON_IDLE}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>,
+        )}
+    </section>
+  );
+};
 
 interface CompanionModifierCardProps {
   objectId: string;

@@ -106,7 +106,10 @@ import {
   isProceduralObject,
   PROCEDURAL_PROTECTED_NOTICE,
 } from './core/project/hierarchy';
-import { useCompanionBridge } from './companion/useCompanionBridge';
+import {
+  CompanionHostAppCommand,
+  useCompanionBridge,
+} from './companion/useCompanionBridge';
 import { ConnectedDevicesModal } from './components/ConnectedDevicesModal';
 
 export default function App() {
@@ -995,13 +998,6 @@ export default function App() {
   } | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
 
-  const companionBridge = useCompanionBridge(store, activeAppId);
-
-  const handleOpenConnectedDevices = useCallback(() => {
-    setConnectedDevicesOpen(true);
-    void companionBridge.startOrRefreshPairing();
-  }, [companionBridge]);
-
   /** Record what the current app session changed and start a fresh baseline. */
   const commitEcosystemSession = useCallback((): SessionResult | null => {
     const session = sessionRef.current;
@@ -1126,6 +1122,105 @@ export default function App() {
     },
     [activeView, enterModelerWithResetCamera, handleChangeWorkspace, store],
   );
+
+  const handleCompanionAppCommand = useCallback(
+    (action: CompanionHostAppCommand) => {
+      switch (action.type) {
+        case 'SWITCH_APP':
+          handleLaunchAppFromEcosystem(action.appId);
+          return { message: `${LOOPA_APPS[action.appId].name} activada` };
+        case 'SET_UV_SELECTION_MODE':
+          if (!uvWorkspaceRef.current) {
+            return { error: 'Abre LOOPA UVs antes de cambiar la selección.' };
+          }
+          uvWorkspaceRef.current.setSelectionMode(action.mode);
+          return { message: `Selección UV: ${action.mode}` };
+        case 'SET_UV_TRANSFORM_TOOL':
+          if (!uvWorkspaceRef.current) {
+            return { error: 'Abre LOOPA UVs antes de cambiar la herramienta.' };
+          }
+          uvWorkspaceRef.current.setTransformTool(action.tool);
+          return { message: `Herramienta UV: ${action.tool}` };
+        case 'UV_UNWRAP':
+          if (!uvWorkspaceRef.current) {
+            return { error: 'Abre LOOPA UVs antes de desenvolver la malla.' };
+          }
+          uvWorkspaceRef.current.unwrap(action.projection);
+          return { message: 'Proyección UV aplicada' };
+        case 'UV_PACK':
+          if (!uvWorkspaceRef.current) {
+            return { error: 'Abre LOOPA UVs antes de empaquetar las islas.' };
+          }
+          uvWorkspaceRef.current.pack();
+          return { message: 'Islas UV empaquetadas' };
+        case 'UV_TOGGLE_CHECKER':
+          if (!uvWorkspaceRef.current) {
+            return { error: 'Abre LOOPA UVs para cambiar la textura de comprobación.' };
+          }
+          uvWorkspaceRef.current.toggleChecker();
+          return { message: 'Vista de comprobación UV actualizada' };
+        case 'SET_NODE_INTERACTION_MODE':
+          if (!nodeWorkspaceRef.current) {
+            return { error: 'Abre LOOPA Nodes antes de cambiar la herramienta.' };
+          }
+          setNodeInteractionMode(action.mode);
+          nodeWorkspaceRef.current.setInteractionMode(action.mode);
+          return { message: `Herramienta de nodos: ${action.mode}` };
+        case 'NODE_OPEN_ADD_MENU':
+          if (!nodeWorkspaceRef.current) {
+            return { error: 'Abre LOOPA Nodes para añadir un nodo.' };
+          }
+          nodeWorkspaceRef.current.openAddNodePopup();
+          return { message: 'Menú de nodos abierto en LOOPA Nodes' };
+        case 'NODE_FIT_GRAPH':
+          if (!nodeWorkspaceRef.current) {
+            return { error: 'Abre LOOPA Nodes para encuadrar el grafo.' };
+          }
+          nodeWorkspaceRef.current.fitGraph();
+          return { message: 'Grafo encuadrado' };
+        case 'NODE_ORGANIZE':
+          if (!nodeWorkspaceRef.current) {
+            return { error: 'Abre LOOPA Nodes para organizar el grafo.' };
+          }
+          nodeWorkspaceRef.current.organizeNodes();
+          return { message: 'Nodos organizados' };
+        case 'SELECT_MATERIAL':
+          if (!(store.project.materials ?? []).some((material) => material.id === action.materialId)) {
+            return { error: 'El material ya no existe en el proyecto.' };
+          }
+          setSelectedMaterialId(action.materialId);
+          return { message: 'Material seleccionado' };
+        case 'ASSIGN_MATERIAL': {
+          const target = store.renderedObjects.find(
+            (object) => object.id === action.objectId,
+          );
+          if (!target || target.objectType !== 'mesh') {
+            return { error: 'Selecciona una malla válida para asignar el material.' };
+          }
+          if (!(store.project.materials ?? []).some((material) => material.id === action.materialId)) {
+            return { error: 'El material ya no existe en el proyecto.' };
+          }
+          store.assignMaterialToObjects([action.objectId], action.materialId);
+          return { message: 'Material asignado al objeto' };
+        }
+        case 'SET_DISPLAY_MODE':
+          store.setDisplayMode(action.mode);
+          return { message: `Vista ${action.mode} activada` };
+      }
+    },
+    [handleLaunchAppFromEcosystem, store],
+  );
+
+  const companionBridge = useCompanionBridge(
+    store,
+    activeAppId,
+    handleCompanionAppCommand,
+  );
+
+  const handleOpenConnectedDevices = useCallback(() => {
+    setConnectedDevicesOpen(true);
+    void companionBridge.startOrRefreshPairing();
+  }, [companionBridge]);
 
   /** "Compartir con LOOPA Ecosystem": save, then open the same project in another app. */
   const handleShareWithEcosystem = useCallback(

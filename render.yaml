@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: loopa-companion-bridge
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npx tsx server.ts
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: NODE_ENV
+        value: production
+      - key: COMPANION_ALLOWED_ORIGINS
+        value: https://loopa-2-3.vercel.app

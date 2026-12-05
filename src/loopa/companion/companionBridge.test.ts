@@ -16,6 +16,7 @@ import {
   parseCompanionEnvelope,
   validateCommandAction,
 } from './protocol';
+import { encodeCompanionMeshPreviewFrame } from './meshPreview';
 
 function openWs(url: string): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
@@ -92,6 +93,31 @@ describe('LOOPA Companion Bridge 1.0 protocol & WebSocket server', () => {
           rotation: [0, 0, 0],
           scale: [1, 1, 1],
         },
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateCommandAction({ type: 'SWITCH_APP', appId: 'uvs' }),
+    ).toEqual({
+      ok: true,
+      action: { type: 'SWITCH_APP', appId: 'uvs' },
+    });
+    expect(
+      validateCommandAction({
+        type: 'UPDATE_SCULPT_SETTINGS',
+        patch: { radius: 99, strength: -1, symmetry: { x: true } },
+      }),
+    ).toEqual({
+      ok: true,
+      action: {
+        type: 'UPDATE_SCULPT_SETTINGS',
+        patch: { radius: 5, strength: 0.02, symmetry: { x: true } },
+      },
+    });
+    expect(
+      validateCommandAction({
+        type: 'SET_SCULPT_BRUSH',
+        brush: 'invented',
       }).ok,
     ).toBe(false);
   });
@@ -187,11 +213,17 @@ describe('LOOPA Companion Bridge 1.0 protocol & WebSocket server', () => {
           isProcedural: false,
         },
       ],
+      materials: [],
       toolState: {
         activeTool: 'select',
         workMode: 'object',
         editSelectionMode: 'vertex',
         activeAppId: 'modeler',
+        sculptBrush: 'draw',
+        sculptRadius: 0.5,
+        sculptStrength: 0.5,
+        sculptSymmetry: { x: false, y: false, z: false },
+        displayMode: 'solid',
         selectedObjectId: 'obj-cube',
         selectedObjectIds: ['obj-cube'],
       },
@@ -236,6 +268,49 @@ describe('LOOPA Companion Bridge 1.0 protocol & WebSocket server', () => {
 
     const mobConnected = await mobConnectedPromise;
     expect((mobConnected.payload as { deviceToken?: string }).deviceToken).toBeTruthy();
+
+    const meshPreviewHeader = {
+      type: 'MESH_PREVIEW' as const,
+      transferId: 'mesh-test',
+      objectId: 'obj-cube',
+      objectName: 'Cube',
+      vertexCount: 3,
+      triangleCount: 1,
+      boundsMin: [0, 0, 0] as [number, number, number],
+      boundsMax: [1, 1, 1] as [number, number, number],
+      transform: {
+        position: [0, 0, 0] as [number, number, number],
+        rotation: [0, 0, 0] as [number, number, number],
+        scale: [1, 1, 1] as [number, number, number],
+      },
+      chunkIndex: 0,
+      chunkCount: 1,
+    };
+    const receivedPreview = new Promise<Buffer>((resolve, reject) => {
+      const timer = setTimeout(
+        () => {
+          mobWs.off('message', onPreview);
+          reject(new Error('Timed out waiting for mesh preview'));
+        },
+        2500,
+      );
+      const onPreview = (raw: unknown, isBinary: boolean) => {
+        if (!isBinary) return;
+        clearTimeout(timer);
+        mobWs.off('message', onPreview);
+        if (!isBinary || !Buffer.isBuffer(raw)) {
+          reject(new Error('Expected binary mesh preview'));
+          return;
+        }
+        resolve(raw);
+      };
+      mobWs.on('message', onPreview);
+    });
+    hostWs.send(
+      encodeCompanionMeshPreviewFrame(meshPreviewHeader, new Uint8Array(27)),
+    );
+    const relayedPreview = await receivedPreview;
+    expect(relayedPreview.byteLength).toBeGreaterThan(27);
 
     const mobResync = await mobResyncPromise;
     expect((mobResync.payload as CompanionProjectSnapshot).projectName).toBe(
@@ -299,6 +374,7 @@ describe('LOOPA Companion Bridge 1.0 protocol & WebSocket server', () => {
     );
     const mobResult = await mobResultPromise;
     expect((mobResult.payload as { ok: boolean }).ok).toBe(true);
+    expect(mobWs.readyState).toBe(WebSocket.OPEN);
 
     // 7. Authenticated devices listing & disconnect
     const authDevicesRes = await fetch(

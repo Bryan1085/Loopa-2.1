@@ -7994,6 +7994,7 @@ export function useModelerStore() {
     loopCutIsClosed: operatorPreview.loopCutIsClosed,
     loopCutError: operatorPreview.loopCutError,
     setActiveTool,
+    setEditSelectionMode,
     setMoveSubMode,
     triggerGQuickTapMove,
     triggerGHoldSlide,

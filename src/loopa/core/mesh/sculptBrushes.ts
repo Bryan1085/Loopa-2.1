@@ -100,26 +100,157 @@ export const DEFAULT_SCULPT_SETTINGS: SculptSettings = {
 };
 
 interface GrabCapturedVertex {
-  vertexId: string;
+  vertexIndex: number;
   weight: number;
   sx: number;
   sy: number;
   sz: number;
 }
 
+class SculptSpatialIndex {
+  private readonly heads = new Map<string, number>();
+  private previous = new Int32Array(0);
+  private next = new Int32Array(0);
+  private cellX = new Int32Array(0);
+  private cellY = new Int32Array(0);
+  private cellZ = new Int32Array(0);
+  private vertexIndices = new Map<string, number>();
+
+  constructor(
+    private readonly mesh: EditableMesh,
+    public readonly cellSize: number,
+  ) {
+    this.rebuild();
+  }
+
+  public rebuild(): void {
+    const count = this.mesh.vertices.length;
+    this.heads.clear();
+    this.vertexIndices.clear();
+    this.previous = new Int32Array(count);
+    this.next = new Int32Array(count);
+    this.cellX = new Int32Array(count);
+    this.cellY = new Int32Array(count);
+    this.cellZ = new Int32Array(count);
+    this.previous.fill(-1);
+    this.next.fill(-1);
+
+    for (let index = 0; index < count; index += 1) {
+      const vertex = this.mesh.vertices[index];
+      this.vertexIndices.set(vertex.id, index);
+      this.insert(index, this.getCell(vertex.position[0], vertex.position[1], vertex.position[2]));
+    }
+  }
+
+  public getVertexIndex(vertexId: string): number | undefined {
+    return this.vertexIndices.get(vertexId);
+  }
+
+  public queryAabb(
+    center: THREE.Vector3,
+    radius: number,
+    visit: (vertexIndex: number) => void,
+  ): number {
+    const minX = Math.floor((center.x - radius) / this.cellSize);
+    const maxX = Math.floor((center.x + radius) / this.cellSize);
+    const minY = Math.floor((center.y - radius) / this.cellSize);
+    const maxY = Math.floor((center.y + radius) / this.cellSize);
+    const minZ = Math.floor((center.z - radius) / this.cellSize);
+    const maxZ = Math.floor((center.z + radius) / this.cellSize);
+    let visited = 0;
+
+    for (let x = minX; x <= maxX; x += 1) {
+      for (let y = minY; y <= maxY; y += 1) {
+        for (let z = minZ; z <= maxZ; z += 1) {
+          let index = this.heads.get(this.getKey(x, y, z)) ?? -1;
+          while (index >= 0) {
+            visit(index);
+            visited += 1;
+            index = this.next[index];
+          }
+        }
+      }
+    }
+    return visited;
+  }
+
+  public update(vertexIndices: number[]): void {
+    for (const index of vertexIndices) {
+      const vertex = this.mesh.vertices[index];
+      if (!vertex) continue;
+      const nextCell = this.getCell(vertex.position[0], vertex.position[1], vertex.position[2]);
+      if (
+        nextCell[0] === this.cellX[index] &&
+        nextCell[1] === this.cellY[index] &&
+        nextCell[2] === this.cellZ[index]
+      ) {
+        continue;
+      }
+      this.remove(index);
+      this.insert(index, nextCell);
+    }
+  }
+
+  private getCell(x: number, y: number, z: number): [number, number, number] {
+    return [
+      Math.floor(x / this.cellSize),
+      Math.floor(y / this.cellSize),
+      Math.floor(z / this.cellSize),
+    ];
+  }
+
+  private getKey(x: number, y: number, z: number): string {
+    return `${x},${y},${z}`;
+  }
+
+  private insert(index: number, cell: [number, number, number]): void {
+    const [x, y, z] = cell;
+    const key = this.getKey(x, y, z);
+    const head = this.heads.get(key) ?? -1;
+    this.cellX[index] = x;
+    this.cellY[index] = y;
+    this.cellZ[index] = z;
+    this.previous[index] = -1;
+    this.next[index] = head;
+    if (head >= 0) this.previous[head] = index;
+    this.heads.set(key, index);
+  }
+
+  private remove(index: number): void {
+    const key = this.getKey(this.cellX[index], this.cellY[index], this.cellZ[index]);
+    const previous = this.previous[index];
+    const next = this.next[index];
+    if (previous >= 0) {
+      this.next[previous] = next;
+    } else if (next >= 0) {
+      this.heads.set(key, next);
+    } else {
+      this.heads.delete(key);
+    }
+    if (next >= 0) this.previous[next] = previous;
+    this.previous[index] = -1;
+    this.next[index] = -1;
+  }
+}
+
 export interface SculptStrokeSession {
   objectId: string;
-  beforeMesh: EditableMesh;
+  beforeMesh: EditableMesh | null;
   workingMesh: EditableMesh;
   settings: SculptSettings;
   matrixWorld: THREE.Matrix4;
   matrixWorldInv: THREE.Matrix4;
-  adjacency: Map<string, string[]>;
+  adjacency: Map<number, number[]>;
+  spatialIndex: SculptSpatialIndex;
+  localBrushRadius: number;
+  lastDabCandidateCount: number;
+  lastDabAffectedVertexCount: number;
   lastWorldHit: THREE.Vector3;
   lastWorldNormal: THREE.Vector3;
   grabStartWorldHit: THREE.Vector3;
   grabCaptured: GrabCapturedVertex[];
-  grabInitialLocalPositions: Map<string, Vec3>;
+  grabInitialLocalPositions: Map<number, Vec3>;
+  originalPositions: Map<number, Vec3>;
   hasModified: boolean;
   maxFaces: number;
   dyntopoBudgetReached: boolean;
@@ -153,17 +284,24 @@ function sharpFalloff(dist: number, radius: number): number {
   return Math.pow(t, 2.6);
 }
 
-function buildVertexAdjacency(mesh: EditableMesh): Map<string, string[]> {
-  const adj = new Map<string, string[]>();
-  for (const v of mesh.vertices) {
-    const neighbors = mesh.getConnectedVertices(v.id);
-    if (neighbors.length > 0) {
-      adj.set(v.id, Array.from(new Set(neighbors)));
-    } else {
-      adj.set(v.id, []);
-    }
-  }
-  return adj;
+function getLocalBrushRadius(
+  worldRadius: number,
+  matrixWorldInv: THREE.Matrix4,
+): number {
+  const e = matrixWorldInv.elements;
+  const maxColumnSum = Math.max(
+    Math.abs(e[0]) + Math.abs(e[1]) + Math.abs(e[2]),
+    Math.abs(e[4]) + Math.abs(e[5]) + Math.abs(e[6]),
+    Math.abs(e[8]) + Math.abs(e[9]) + Math.abs(e[10]),
+  );
+  const maxRowSum = Math.max(
+    Math.abs(e[0]) + Math.abs(e[4]) + Math.abs(e[8]),
+    Math.abs(e[1]) + Math.abs(e[5]) + Math.abs(e[9]),
+    Math.abs(e[2]) + Math.abs(e[6]) + Math.abs(e[10]),
+  );
+  const inverseScaleBound = Math.sqrt(maxColumnSum * maxRowSum);
+  if (!Number.isFinite(inverseScaleBound)) return Math.max(0.02, worldRadius);
+  return Math.max(0.02, worldRadius * inverseScaleBound);
 }
 
 export function createSculptStrokeSession(params: {
@@ -175,16 +313,19 @@ export function createSculptStrokeSession(params: {
   worldNormal: THREE.Vector3;
   maxFaces?: number;
 }): SculptStrokeSession {
-  const beforeMesh = params.mesh.clone();
-  const workingMesh = params.mesh.clone();
+  const needsTopologyBackup =
+    Boolean(params.settings.dyntopo?.enabled) && params.settings.brush !== 'grab';
+  const beforeMesh = needsTopologyBackup ? params.mesh.clone() : null;
+  const workingMesh = params.mesh;
   const matrixWorld = params.matrixWorld.clone();
   const matrixWorldInv = new THREE.Matrix4().copy(matrixWorld).invert();
-  const adjacency = buildVertexAdjacency(workingMesh);
-
-  const grabInitialLocalPositions = new Map<string, Vec3>();
-  for (const v of workingMesh.vertices) {
-    grabInitialLocalPositions.set(v.id, [v.position[0], v.position[1], v.position[2]]);
-  }
+  const localBrushRadius = getLocalBrushRadius(
+    Math.max(0.02, params.settings.radius),
+    matrixWorldInv,
+  );
+  const spatialIndex = new SculptSpatialIndex(workingMesh, localBrushRadius);
+  const adjacency = new Map<number, number[]>();
+  const grabInitialLocalPositions = new Map<number, Vec3>();
 
   const grabCaptured: GrabCapturedVertex[] = [];
   if (params.settings.brush === 'grab') {
@@ -193,31 +334,42 @@ export function createSculptStrokeSession(params: {
     const r = Math.max(0.02, params.settings.radius);
     const vWorld = new THREE.Vector3();
     const symCenterWorld = new THREE.Vector3();
+    const bestByVertex = new Map<number, GrabCapturedVertex>();
 
-    for (const v of workingMesh.vertices) {
-      vWorld.set(v.position[0], v.position[1], v.position[2]).applyMatrix4(matrixWorld);
-      let bestW = 0;
-      let bestCombo: [number, number, number] = [1, 1, 1];
-      for (const [sx, sy, sz] of combos) {
-        symCenterWorld
-          .set(localHit.x * sx, localHit.y * sy, localHit.z * sz)
-          .applyMatrix4(matrixWorld);
+    for (const [sx, sy, sz] of combos) {
+      const localCenter = new THREE.Vector3(
+        localHit.x * sx,
+        localHit.y * sy,
+        localHit.z * sz,
+      );
+      symCenterWorld.copy(localCenter).applyMatrix4(matrixWorld);
+      spatialIndex.queryAabb(localCenter, localBrushRadius, (index) => {
+        const v = workingMesh.vertices[index];
+        vWorld.set(v.position[0], v.position[1], v.position[2]).applyMatrix4(matrixWorld);
         const dist = vWorld.distanceTo(symCenterWorld);
         const w = smoothFalloff(dist, r);
-        if (w > bestW) {
-          bestW = w;
-          bestCombo = [sx, sy, sz];
+        const previous = bestByVertex.get(index);
+        if (w > (previous?.weight ?? 0)) {
+          bestByVertex.set(index, {
+            vertexIndex: index,
+            weight: w,
+            sx,
+            sy,
+            sz,
+          });
         }
-      }
-      if (bestW > 1e-5) {
-        grabCaptured.push({
-          vertexId: v.id,
-          weight: bestW,
-          sx: bestCombo[0],
-          sy: bestCombo[1],
-          sz: bestCombo[2],
-        });
-      }
+      });
+    }
+
+    for (const item of bestByVertex.values()) {
+      if (item.weight <= 1e-5) continue;
+      const position = workingMesh.vertices[item.vertexIndex].position;
+      grabInitialLocalPositions.set(item.vertexIndex, [
+        position[0],
+        position[1],
+        position[2],
+      ]);
+      grabCaptured.push(item);
     }
   }
 
@@ -235,15 +387,40 @@ export function createSculptStrokeSession(params: {
     matrixWorld,
     matrixWorldInv,
     adjacency,
+    spatialIndex,
+    localBrushRadius,
+    lastDabCandidateCount: 0,
+    lastDabAffectedVertexCount: 0,
     lastWorldHit: params.worldHit.clone(),
     lastWorldNormal: params.worldNormal.clone().normalize(),
     grabStartWorldHit: params.worldHit.clone(),
     grabCaptured,
     grabInitialLocalPositions,
+    originalPositions: new Map(),
     hasModified: false,
     maxFaces: params.maxFaces ?? 220_000,
     dyntopoBudgetReached: false,
   };
+}
+
+export function rollbackSculptStroke(session: SculptStrokeSession): EditableMesh {
+  if (session.beforeMesh) {
+    session.workingMesh = session.beforeMesh;
+    return session.beforeMesh;
+  }
+
+  const restoredIndices: number[] = [];
+  for (const [index, position] of session.originalPositions) {
+    const vertex = session.workingMesh.vertices[index];
+    if (!vertex) continue;
+    vertex.position[0] = position[0];
+    vertex.position[1] = position[1];
+    vertex.position[2] = position[2];
+    restoredIndices.push(index);
+  }
+  session.spatialIndex.update(restoredIndices);
+  session.originalPositions.clear();
+  return session.workingMesh;
 }
 
 function applyGrabMove(
@@ -261,17 +438,29 @@ function applyGrabMove(
   const localDelta = localTip.sub(localOrigin);
 
   const strengthScale = Math.min(1, 0.35 + session.settings.strength * 0.65);
+  const changedIndices: number[] = [];
 
   for (const item of session.grabCaptured) {
-    const v = session.workingMesh.getVertex(item.vertexId);
-    const init = session.grabInitialLocalPositions.get(item.vertexId);
+    const v = session.workingMesh.vertices[item.vertexIndex];
+    const init = session.grabInitialLocalPositions.get(item.vertexIndex);
     if (!v || !init) continue;
+    if (!session.originalPositions.has(item.vertexIndex)) {
+      session.originalPositions.set(item.vertexIndex, [
+        v.position[0],
+        v.position[1],
+        v.position[2],
+      ]);
+    }
     const f = item.weight * strengthScale;
     v.position[0] = init[0] + localDelta.x * item.sx * f;
     v.position[1] = init[1] + localDelta.y * item.sy * f;
     v.position[2] = init[2] + localDelta.z * item.sz * f;
+    changedIndices.push(item.vertexIndex);
   }
 
+  session.spatialIndex.update(changedIndices);
+  session.lastDabCandidateCount = changedIndices.length;
+  session.lastDabAffectedVertexCount = changedIndices.length;
   session.hasModified = true;
   session.lastWorldHit.copy(worldPoint);
   return true;
@@ -300,7 +489,8 @@ function applySurfaceDab(
       session.dyntopoBudgetReached = true;
     }
     if (dynRes.modified) {
-      session.adjacency = buildVertexAdjacency(workingMesh);
+      session.spatialIndex.rebuild();
+      session.adjacency.clear();
       session.hasModified = true;
       dyntopoModified = true;
     }
@@ -328,12 +518,6 @@ function applySurfaceDab(
   const localNormalBase = dabWorldNormal.clone().applyMatrix3(normalMatInv).normalize();
   if (localNormalBase.lengthSq() < 1e-8) {
     localNormalBase.set(0, 0, 1);
-  }
-
-  // Snapshot positions for smooth/clay/flatten/etc. so dab evaluation is order-independent
-  const readPos = new Map<string, Vec3>();
-  for (const v of workingMesh.vertices) {
-    readPos.set(v.id, [v.position[0], v.position[1], v.position[2]]);
   }
 
   // Precompute mirror centers in world & local space
@@ -371,36 +555,49 @@ function applySurfaceDab(
   // Accumulate displacements per vertex across mirror instances, avoiding double-strength on symmetry seams
   const vWorld = new THREE.Vector3();
   const vLocal = new THREE.Vector3();
-  const deltaAccum = new Map<string, [number, number, number]>();
-  const weightSum = new Map<string, number>();
-  const maxWeight = new Map<string, number>();
+  const deltaAccum = new Map<number, [number, number, number]>();
+  const weightSum = new Map<number, number>();
+  const maxWeight = new Map<number, number>();
 
-  const addDelta = (vid: string, dx: number, dy: number, dz: number, w: number) => {
-    const prev = deltaAccum.get(vid);
+  const addDelta = (index: number, dx: number, dy: number, dz: number, w: number) => {
+    const prev = deltaAccum.get(index);
     if (prev) {
       prev[0] += dx;
       prev[1] += dy;
       prev[2] += dz;
-      weightSum.set(vid, (weightSum.get(vid) ?? 0) + w);
-      maxWeight.set(vid, Math.max(maxWeight.get(vid) ?? 0, w));
+      weightSum.set(index, (weightSum.get(index) ?? 0) + w);
+      maxWeight.set(index, Math.max(maxWeight.get(index) ?? 0, w));
     } else {
-      deltaAccum.set(vid, [dx, dy, dz]);
-      weightSum.set(vid, w);
-      maxWeight.set(vid, w);
+      deltaAccum.set(index, [dx, dy, dz]);
+      weightSum.set(index, w);
+      maxWeight.set(index, w);
     }
   };
 
+  let candidateCount = 0;
+  const getNeighbors = (index: number): number[] => {
+    let neighbors = adjacency.get(index);
+    if (neighbors) return neighbors;
+    const vertex = workingMesh.vertices[index];
+    neighbors = workingMesh
+      .getConnectedVertices(vertex.id)
+      .map((id) => session.spatialIndex.getVertexIndex(id))
+      .filter((neighbor): neighbor is number => neighbor !== undefined);
+    adjacency.set(index, neighbors);
+    return neighbors;
+  };
+
   for (const m of mirrors) {
-    // Gather vertices inside world radius of this mirror hit
-    const affected: { vid: string; dist: number; p: Vec3 }[] = [];
-    for (const v of workingMesh.vertices) {
-      const p = readPos.get(v.id)!;
+    const affected: { index: number; dist: number; p: Vec3 }[] = [];
+    session.spatialIndex.queryAabb(m.lHit, session.localBrushRadius, (index) => {
+      candidateCount += 1;
+      const p = workingMesh.vertices[index].position;
       vWorld.set(p[0], p[1], p[2]).applyMatrix4(matrixWorld);
       const dist = vWorld.distanceTo(m.wHit);
       if (dist < radius) {
-        affected.push({ vid: v.id, dist, p });
+        affected.push({ index, dist, p });
       }
-    }
+    });
     if (affected.length === 0) continue;
 
     // For Clay & Flatten: compute average local plane position & normal inside brush
@@ -426,41 +623,40 @@ function applySurfaceDab(
     const baseDispWorld = radius * strength * 0.24;
 
     for (const item of affected) {
-      const { vid, dist, p } = item;
+      const { index, dist, p } = item;
       const fSmooth = smoothFalloff(dist, radius);
       if (fSmooth <= 1e-5) continue;
 
       if (brush === 'draw') {
         const mag = baseDispWorld * sign * fSmooth * m.localScaleFactor;
-        addDelta(vid, m.lNorm.x * mag, m.lNorm.y * mag, m.lNorm.z * mag, fSmooth);
+        addDelta(index, m.lNorm.x * mag, m.lNorm.y * mag, m.lNorm.z * mag, fSmooth);
       } else if (brush === 'draw_sharp') {
         const fSharp = sharpFalloff(dist, radius);
         const mag = radius * strength * 0.34 * sign * fSharp * m.localScaleFactor;
-        addDelta(vid, m.lNorm.x * mag, m.lNorm.y * mag, m.lNorm.z * mag, fSharp);
+        addDelta(index, m.lNorm.x * mag, m.lNorm.y * mag, m.lNorm.z * mag, fSharp);
       } else if (brush === 'inflate') {
-        const vn = workingMesh.computeVertexNormal(vid);
+        const vn = workingMesh.computeVertexNormal(workingMesh.vertices[index].id);
         const mag = baseDispWorld * sign * fSmooth * m.localScaleFactor;
-        addDelta(vid, vn[0] * mag, vn[1] * mag, vn[2] * mag, fSmooth);
+        addDelta(index, vn[0] * mag, vn[1] * mag, vn[2] * mag, fSmooth);
       } else if (brush === 'smooth') {
-        const neighbors = adjacency.get(vid);
+        const neighbors = getNeighbors(index);
         if (!neighbors || neighbors.length === 0) continue;
         let ax = 0;
         let ay = 0;
         let az = 0;
         let count = 0;
-        for (const nid of neighbors) {
-          const np = readPos.get(nid);
-          if (np) {
-            ax += np[0];
-            ay += np[1];
-            az += np[2];
-            count++;
-          }
+        for (const neighborIndex of neighbors) {
+          const neighbor = workingMesh.vertices[neighborIndex];
+          if (!neighbor) continue;
+          ax += neighbor.position[0];
+          ay += neighbor.position[1];
+          az += neighbor.position[2];
+          count += 1;
         }
         if (count === 0) continue;
         const factor = Math.min(0.85, strength * 0.65) * fSmooth;
         addDelta(
-          vid,
+          index,
           (ax / count - p[0]) * factor,
           (ay / count - p[1]) * factor,
           (az / count - p[2]) * factor,
@@ -472,7 +668,7 @@ function applySurfaceDab(
         const factor = Math.min(0.85, strength * 0.62) * fSmooth;
         const shift = -signedDist * factor;
         addDelta(
-          vid,
+          index,
           planeNormal.x * shift,
           planeNormal.y * shift,
           planeNormal.z * shift,
@@ -488,7 +684,7 @@ function applySurfaceDab(
         const factor = Math.min(0.8, strength * 0.58) * fSmooth;
         const shift = -signedDist * factor;
         addDelta(
-          vid,
+          index,
           planeNormal.x * shift,
           planeNormal.y * shift,
           planeNormal.z * shift,
@@ -511,7 +707,7 @@ function applySurfaceDab(
           .sub(targetPlane)
           .dot(m.lNorm);
         const shift = -signedDist * Math.min(0.85, strength * 0.65) * fStrip;
-        addDelta(vid, m.lNorm.x * shift, m.lNorm.y * shift, m.lNorm.z * shift, fStrip);
+        addDelta(index, m.lNorm.x * shift, m.lNorm.y * shift, m.lNorm.z * shift, fStrip);
       } else if (brush === 'pinch') {
         vLocal.set(p[0], p[1], p[2]).sub(m.lHit);
         const normalProj = vLocal.dot(m.lNorm);
@@ -519,7 +715,7 @@ function applySurfaceDab(
         const radialTan = vLocal.addScaledVector(m.lNorm, -normalProj);
         const factor = strength * 0.38 * fSmooth * -sign;
         addDelta(
-          vid,
+          index,
           radialTan.x * factor,
           radialTan.y * factor,
           radialTan.z * factor,
@@ -534,7 +730,7 @@ function applySurfaceDab(
         const radialTan = vLocal.addScaledVector(m.lNorm, -normalProj);
         const pinchFactor = strength * 0.28 * fSmooth;
         addDelta(
-          vid,
+          index,
           m.lNorm.x * depthMag - radialTan.x * pinchFactor,
           m.lNorm.y * depthMag - radialTan.y * pinchFactor,
           m.lNorm.z * depthMag - radialTan.z * pinchFactor,
@@ -545,24 +741,36 @@ function applySurfaceDab(
   }
 
   let changed = false;
-  for (const [vid, d] of deltaAccum.entries()) {
-    const v = workingMesh.getVertex(vid);
+  const changedIndices: number[] = [];
+  for (const [index, d] of deltaAccum.entries()) {
+    const v = workingMesh.vertices[index];
     if (!v) continue;
-    const sumW = weightSum.get(vid) ?? 1;
-    const maxW = maxWeight.get(vid) ?? 1;
+    const sumW = weightSum.get(index) ?? 1;
+    const maxW = maxWeight.get(index) ?? 1;
     // Normalize overlap between mirror spheres so centerline seams never double-spike
     const normScale = sumW > maxW + 1e-5 ? maxW / sumW : 1;
     const dx = d[0] * normScale;
     const dy = d[1] * normScale;
     const dz = d[2] * normScale;
     if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-8) {
+      if (!session.beforeMesh && !session.originalPositions.has(index)) {
+        session.originalPositions.set(index, [
+          v.position[0],
+          v.position[1],
+          v.position[2],
+        ]);
+      }
       v.position[0] += dx;
       v.position[1] += dy;
       v.position[2] += dz;
+      changedIndices.push(index);
       changed = true;
     }
   }
 
+  session.lastDabCandidateCount = candidateCount;
+  session.lastDabAffectedVertexCount = deltaAccum.size;
+  session.spatialIndex.update(changedIndices);
   if (changed) {
     session.hasModified = true;
   }

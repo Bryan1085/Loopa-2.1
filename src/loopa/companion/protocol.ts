@@ -1,10 +1,20 @@
 import type { EditSelectionMode } from '../core/mesh/operations';
+import type { PrimitiveType } from '../core/mesh/primitives';
+import type { NodeEditorInteractionMode } from '../components/NodeEditorCanvas';
+import type {
+  UVProjectionType,
+  UVSelectMode,
+  UVTransformTool,
+} from '../core/uv/types';
 import type {
   GeometryOriginType,
   ModifierSlot,
   ModifierType,
   ObjectTransform,
+  SculptBrushType,
+  SculptSymmetryAxes,
   TransformTool,
+  ViewportDisplayMode,
   WorkMode,
 } from '../core/project/types';
 import type { LoopaAppId } from '../core/ecosystem/types';
@@ -63,8 +73,21 @@ export interface CompanionToolState {
   workMode: WorkMode;
   editSelectionMode: EditSelectionMode;
   activeAppId: LoopaAppId | null;
+  sculptBrush: SculptBrushType;
+  sculptRadius: number;
+  sculptStrength: number;
+  sculptSymmetry: SculptSymmetryAxes;
+  displayMode: ViewportDisplayMode;
   selectedObjectId: string | null;
   selectedObjectIds: string[];
+}
+
+export interface CompanionMaterialSummary {
+  id: string;
+  name: string;
+  baseColor: string;
+  metallic: number;
+  roughness: number;
 }
 
 export interface CompanionProjectSnapshot {
@@ -74,6 +97,7 @@ export interface CompanionProjectSnapshot {
   activeSceneName: string;
   collections: CompanionCollectionSummary[];
   objects: CompanionObjectSummary[];
+  materials: CompanionMaterialSummary[];
   toolState: CompanionToolState;
   updatedAt: number;
 }
@@ -115,6 +139,75 @@ export type CompanionCommandAction =
   | {
       type: 'START_EDIT_OPERATOR';
       operator: CompanionEditOperator;
+    }
+  | {
+      type: 'SWITCH_APP';
+      appId: LoopaAppId;
+    }
+  | {
+      type: 'SET_EDIT_SELECTION_MODE';
+      mode: EditSelectionMode;
+    }
+  | {
+      type: 'ADD_PRIMITIVE';
+      primitiveType: PrimitiveType;
+    }
+  | {
+      type: 'SET_SCULPT_BRUSH';
+      brush: SculptBrushType;
+    }
+  | {
+      type: 'UPDATE_SCULPT_SETTINGS';
+      patch: {
+        radius?: number;
+        strength?: number;
+        invert?: boolean;
+        symmetry?: { x?: boolean; y?: boolean; z?: boolean };
+      };
+    }
+  | {
+      type: 'SET_UV_SELECTION_MODE';
+      mode: UVSelectMode;
+    }
+  | {
+      type: 'SET_UV_TRANSFORM_TOOL';
+      tool: UVTransformTool;
+    }
+  | {
+      type: 'UV_UNWRAP';
+      projection: UVProjectionType;
+    }
+  | {
+      type: 'UV_PACK';
+    }
+  | {
+      type: 'UV_TOGGLE_CHECKER';
+    }
+  | {
+      type: 'SET_NODE_INTERACTION_MODE';
+      mode: NodeEditorInteractionMode;
+    }
+  | {
+      type: 'NODE_OPEN_ADD_MENU';
+    }
+  | {
+      type: 'NODE_FIT_GRAPH';
+    }
+  | {
+      type: 'NODE_ORGANIZE';
+    }
+  | {
+      type: 'SELECT_MATERIAL';
+      materialId: string;
+    }
+  | {
+      type: 'ASSIGN_MATERIAL';
+      objectId: string;
+      materialId: string;
+    }
+  | {
+      type: 'SET_DISPLAY_MODE';
+      mode: ViewportDisplayMode;
     }
   | {
       type: 'UPDATE_TRANSFORM';
@@ -217,6 +310,23 @@ export const ALLOWED_COMPANION_COMMANDS = new Set<CompanionCommandAction['type']
   'SET_TOOL',
   'TOGGLE_WORK_MODE',
   'START_EDIT_OPERATOR',
+  'SWITCH_APP',
+  'SET_EDIT_SELECTION_MODE',
+  'ADD_PRIMITIVE',
+  'SET_SCULPT_BRUSH',
+  'UPDATE_SCULPT_SETTINGS',
+  'SET_UV_SELECTION_MODE',
+  'SET_UV_TRANSFORM_TOOL',
+  'UV_UNWRAP',
+  'UV_PACK',
+  'UV_TOGGLE_CHECKER',
+  'SET_NODE_INTERACTION_MODE',
+  'NODE_OPEN_ADD_MENU',
+  'NODE_FIT_GRAPH',
+  'NODE_ORGANIZE',
+  'SELECT_MATERIAL',
+  'ASSIGN_MATERIAL',
+  'SET_DISPLAY_MODE',
   'UPDATE_TRANSFORM',
   'ADD_MODIFIER',
   'UPDATE_MODIFIER',
@@ -237,6 +347,51 @@ export const ALLOWED_COMPANION_MODIFIERS = new Set<ModifierType>([
 const VALID_TOOLS = new Set(['select', 'move', 'rotate', 'scale']);
 const VALID_WORK_MODES = new Set(['object', 'edit', 'sculpt']);
 const VALID_OPERATORS = new Set(['extrude', 'inset', 'bevel', 'loop_cut']);
+const VALID_EDIT_SELECTION_MODES = new Set(['vertex', 'edge', 'face']);
+const VALID_SCULPT_BRUSHES = new Set([
+  'draw',
+  'smooth',
+  'grab',
+  'clay',
+  'inflate',
+  'crease',
+  'flatten',
+  'pinch',
+  'draw_sharp',
+  'clay_strips',
+]);
+const VALID_UV_SELECTION_MODES = new Set(['vertex', 'edge', 'face', 'island']);
+const VALID_UV_TRANSFORM_TOOLS = new Set(['move', 'rotate', 'scale']);
+const VALID_UV_PROJECTIONS = new Set([
+  'unwrap',
+  'planar',
+  'cylindrical',
+  'spherical',
+  'view',
+]);
+const VALID_NODE_INTERACTION_MODES = new Set(['select', 'move', 'connect', 'cut']);
+const VALID_DISPLAY_MODES = new Set(['solid', 'xray', 'material', 'wireframe']);
+const VALID_PRIMITIVES = new Set<PrimitiveType>([
+  'cube',
+  'plane',
+  'uv_sphere',
+  'circle',
+  'cylinder',
+  'cone',
+  'torus',
+  'pyramid',
+  'suzanne',
+  'circle',
+  'pyramid',
+  'suzanne',
+]);
+const VALID_APP_IDS = new Set<LoopaAppId>([
+  'modeler',
+  'sculpt',
+  'uvs',
+  'materials',
+  'nodes',
+]);
 
 export function createCompanionMessageId(prefix = 'msg'): string {
   const randomPart =
@@ -409,6 +564,229 @@ export function validateCommandAction(
         action: {
           type: 'START_EDIT_OPERATOR',
           operator: candidate.operator as CompanionEditOperator,
+        },
+      };
+    }
+
+    case 'SWITCH_APP': {
+      if (typeof candidate.appId !== 'string' || !VALID_APP_IDS.has(candidate.appId as LoopaAppId)) {
+        return { ok: false, error: 'Aplicación LOOPA no válida.' };
+      }
+      return { ok: true, action: { type: 'SWITCH_APP', appId: candidate.appId as LoopaAppId } };
+    }
+
+    case 'SET_EDIT_SELECTION_MODE': {
+      if (
+        typeof candidate.mode !== 'string' ||
+        !VALID_EDIT_SELECTION_MODES.has(candidate.mode)
+      ) {
+        return { ok: false, error: 'Modo de selección no válido.' };
+      }
+      return {
+        ok: true,
+        action: {
+          type: 'SET_EDIT_SELECTION_MODE',
+          mode: candidate.mode as EditSelectionMode,
+        },
+      };
+    }
+
+    case 'ADD_PRIMITIVE': {
+      if (
+        typeof candidate.primitiveType !== 'string' ||
+        !VALID_PRIMITIVES.has(candidate.primitiveType as PrimitiveType)
+      ) {
+        return { ok: false, error: 'Primitiva no válida.' };
+      }
+      return {
+        ok: true,
+        action: {
+          type: 'ADD_PRIMITIVE',
+          primitiveType: candidate.primitiveType as PrimitiveType,
+        },
+      };
+    }
+
+    case 'SET_SCULPT_BRUSH': {
+      if (
+        typeof candidate.brush !== 'string' ||
+        !VALID_SCULPT_BRUSHES.has(candidate.brush)
+      ) {
+        return { ok: false, error: 'Pincel de escultura no válido.' };
+      }
+      return {
+        ok: true,
+        action: {
+          type: 'SET_SCULPT_BRUSH',
+          brush: candidate.brush as SculptBrushType,
+        },
+      };
+    }
+
+    case 'UPDATE_SCULPT_SETTINGS': {
+      if (!candidate.patch || typeof candidate.patch !== 'object') {
+        return { ok: false, error: 'Parámetros de escultura inválidos.' };
+      }
+      const rawPatch = candidate.patch as Record<string, unknown>;
+      const patch: {
+        radius?: number;
+        strength?: number;
+        invert?: boolean;
+        symmetry?: { x?: boolean; y?: boolean; z?: boolean };
+      } = {};
+      if (typeof rawPatch.radius === 'number' && Number.isFinite(rawPatch.radius)) {
+        patch.radius = Math.max(0.05, Math.min(5, rawPatch.radius));
+      }
+      if (typeof rawPatch.strength === 'number' && Number.isFinite(rawPatch.strength)) {
+        patch.strength = Math.max(0.02, Math.min(1, rawPatch.strength));
+      }
+      if (typeof rawPatch.invert === 'boolean') patch.invert = rawPatch.invert;
+      if (
+        rawPatch.symmetry &&
+        typeof rawPatch.symmetry === 'object' &&
+        !Array.isArray(rawPatch.symmetry)
+      ) {
+        const rawSymmetry = rawPatch.symmetry as Record<string, unknown>;
+        const symmetry: { x?: boolean; y?: boolean; z?: boolean } = {};
+        for (const axis of ['x', 'y', 'z'] as const) {
+          if (typeof rawSymmetry[axis] === 'boolean') {
+            symmetry[axis] = rawSymmetry[axis];
+          }
+        }
+        if (Object.keys(symmetry).length > 0) patch.symmetry = symmetry;
+      }
+      if (Object.keys(patch).length === 0) {
+        return { ok: false, error: 'No se recibieron ajustes de escultura válidos.' };
+      }
+      return {
+        ok: true,
+        action: { type: 'UPDATE_SCULPT_SETTINGS', patch },
+      };
+    }
+
+    case 'SET_UV_SELECTION_MODE': {
+      if (
+        typeof candidate.mode !== 'string' ||
+        !VALID_UV_SELECTION_MODES.has(candidate.mode)
+      ) {
+        return { ok: false, error: 'Modo de selección UV no válido.' };
+      }
+      return {
+        ok: true,
+        action: {
+          type: 'SET_UV_SELECTION_MODE',
+          mode: candidate.mode as UVSelectMode,
+        },
+      };
+    }
+
+    case 'SET_UV_TRANSFORM_TOOL': {
+      if (
+        typeof candidate.tool !== 'string' ||
+        !VALID_UV_TRANSFORM_TOOLS.has(candidate.tool)
+      ) {
+        return { ok: false, error: 'Herramienta de transformación UV no válida.' };
+      }
+      return {
+        ok: true,
+        action: {
+          type: 'SET_UV_TRANSFORM_TOOL',
+          tool: candidate.tool as UVTransformTool,
+        },
+      };
+    }
+
+    case 'UV_UNWRAP': {
+      if (
+        typeof candidate.projection !== 'string' ||
+        !VALID_UV_PROJECTIONS.has(candidate.projection)
+      ) {
+        return { ok: false, error: 'Proyección UV no válida.' };
+      }
+      return {
+        ok: true,
+        action: {
+          type: 'UV_UNWRAP',
+          projection: candidate.projection as UVProjectionType,
+        },
+      };
+    }
+
+    case 'UV_PACK':
+      return { ok: true, action: { type: 'UV_PACK' } };
+
+    case 'UV_TOGGLE_CHECKER':
+      return { ok: true, action: { type: 'UV_TOGGLE_CHECKER' } };
+
+    case 'SET_NODE_INTERACTION_MODE': {
+      if (
+        typeof candidate.mode !== 'string' ||
+        !VALID_NODE_INTERACTION_MODES.has(candidate.mode)
+      ) {
+        return { ok: false, error: 'Modo de interacción de nodos no válido.' };
+      }
+      return {
+        ok: true,
+        action: {
+          type: 'SET_NODE_INTERACTION_MODE',
+          mode: candidate.mode as NodeEditorInteractionMode,
+        },
+      };
+    }
+
+    case 'NODE_OPEN_ADD_MENU':
+      return { ok: true, action: { type: 'NODE_OPEN_ADD_MENU' } };
+
+    case 'NODE_FIT_GRAPH':
+      return { ok: true, action: { type: 'NODE_FIT_GRAPH' } };
+
+    case 'NODE_ORGANIZE':
+      return { ok: true, action: { type: 'NODE_ORGANIZE' } };
+
+    case 'SELECT_MATERIAL': {
+      const materialId =
+        typeof candidate.materialId === 'string'
+          ? candidate.materialId.trim().slice(0, 128)
+          : '';
+      if (!materialId) {
+        return { ok: false, error: 'Identificador de material requerido.' };
+      }
+      return {
+        ok: true,
+        action: { type: 'SELECT_MATERIAL', materialId },
+      };
+    }
+
+    case 'ASSIGN_MATERIAL': {
+      const objectId =
+        typeof candidate.objectId === 'string'
+          ? candidate.objectId.trim().slice(0, 128)
+          : '';
+      const materialId =
+        typeof candidate.materialId === 'string'
+          ? candidate.materialId.trim().slice(0, 128)
+          : '';
+      if (!objectId || !materialId) {
+        return { ok: false, error: 'Objeto o material no válido para asignar.' };
+      }
+      return {
+        ok: true,
+        action: { type: 'ASSIGN_MATERIAL', objectId, materialId },
+      };
+    }
+
+    case 'SET_DISPLAY_MODE': {
+      if (
+        typeof candidate.mode !== 'string' ||
+        !VALID_DISPLAY_MODES.has(candidate.mode)
+      ) {
+        return { ok: false, error: 'Modo de visualización no válido.' };
+      }
+      return {
+        ok: true,
+        action: {
+          type: 'SET_DISPLAY_MODE',
+          mode: candidate.mode as ViewportDisplayMode,
         },
       };
     }

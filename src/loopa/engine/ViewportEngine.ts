@@ -66,6 +66,7 @@ import {
   DEFAULT_SCULPT_SETTINGS,
   SculptStrokeSession,
   createSculptStrokeSession,
+  rollbackSculptStroke,
   stepSculptStroke,
 } from '../core/mesh/sculptBrushes';
 import { evaluateMultiresLevel } from '../core/mesh/multiresolution';
@@ -1480,7 +1481,7 @@ export class ViewportEngine {
     const now = performance.now();
     if (!force && now - this.lastLiveSculptEmitAt < 32) return;
     this.lastLiveSculptEmitAt = now;
-    this.callbacks.onLiveSculptStroke(objectId, workingMesh.clone());
+    this.callbacks.onLiveSculptStroke(objectId, workingMesh);
   }
 
   public syncLiveMeshPreview(objectId: string, nextMesh: EditableMesh): void {
@@ -1537,11 +1538,11 @@ export class ViewportEngine {
     this.orbitControls.enableRotate = !this.cameraRotationLocked;
 
     if (session && commit && session.hasModified) {
-      this.callbacks.onCommitSculptStroke?.(session.objectId, session.workingMesh.clone());
+      this.callbacks.onCommitSculptStroke?.(session.objectId, session.workingMesh);
     } else if (session && !commit) {
       const visual = this.visuals.get(session.objectId);
       if (visual) {
-        this.applyLiveSculptMeshToVisual(visual, session.beforeMesh.clone());
+        this.applyLiveSculptMeshToVisual(visual, rollbackSculptStroke(session));
       }
     }
     this.requestRender();

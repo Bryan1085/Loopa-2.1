@@ -10,6 +10,16 @@ import {
   DeviceDisconnectedPayload,
   parseCompanionEnvelope,
 } from './protocol';
+import {
+  assembleCompanionMeshPreview,
+  CompanionMeshPreview,
+  CompanionMeshPreviewHeader,
+  decodeCompanionMeshPreviewFrame,
+} from './meshPreview';
+import {
+  getCompanionApiUrl,
+  getCompanionWebSocketUrl,
+} from './companionConnection';
 
 export type CompanionConnectionStatus =
   | 'disconnected'
@@ -29,6 +39,7 @@ export interface CompanionCredentials {
 export interface CompanionClientCallbacks {
   onStatusChange: (status: CompanionConnectionStatus) => void;
   onSnapshot: (snapshot: CompanionProjectSnapshot) => void;
+  onMeshPreview?: (preview: CompanionMeshPreview) => void;
   onCommandResult: (result: CommandResultPayload) => void;
   onError: (message: string) => void;
   onDevicesChange?: (devices: CompanionDeviceInfo[]) => void;
@@ -36,6 +47,18 @@ export interface CompanionClientCallbacks {
 }
 
 const STORAGE_KEY = 'loopa_companion_session_v1';
+
+export function collectCompleteMeshPreviewChunks(
+  chunks: readonly (Uint8Array | undefined)[],
+): Uint8Array[] | null {
+  const completeChunks: Uint8Array[] = [];
+  for (let index = 0; index < chunks.length; index++) {
+    const chunk = chunks[index];
+    if (chunk === undefined) return null;
+    completeChunks.push(chunk);
+  }
+  return completeChunks;
+}
 
 export function saveCompanionCredentials(creds: CompanionCredentials | null) {
   if (typeof window === 'undefined') return;
@@ -115,7 +138,7 @@ export async function resolvePairingInput(
 
   // Case 3: Short 4-12 character pairing code
   const code = trimmed.toUpperCase();
-  const res = await fetch('/api/companion/resolve-code', {
+  const res = await fetch(getCompanionApiUrl('/resolve-code'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ shortCode: code }),
@@ -136,12 +159,6 @@ export async function resolvePairingInput(
   };
 }
 
-function getWebSocketUrl(): string {
-  if (typeof window === 'undefined') return 'ws://localhost:3000/ws/companion';
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/ws/companion`;
-}
-
 function detectPlatformLabel(): string {
   if (typeof navigator === 'undefined') return 'Móvil';
   const ua = navigator.userAgent || '';
@@ -159,6 +176,14 @@ export class CompanionBridgeClient {
   private intentionallyClosed = false;
   private callbacks: CompanionClientCallbacks;
   private deviceName: string;
+  private meshPreviewTransfers = new Map<
+    string,
+    {
+      header: CompanionMeshPreviewHeader;
+      chunks: Array<Uint8Array | undefined>;
+      receivedBytes: number;
+    }
+  >();
 
   constructor(callbacks: CompanionClientCallbacks, deviceName = 'LOOPA Companion') {
     this.callbacks = callbacks;
@@ -193,7 +218,8 @@ export class CompanionBridgeClient {
       this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting',
     );
 
-    const ws = new WebSocket(getWebSocketUrl());
+    const ws = new WebSocket(getCompanionWebSocketUrl());
+    ws.binaryType = 'arraybuffer';
     this.ws = ws;
     const activeCreds = this.creds;
 
@@ -219,6 +245,10 @@ export class CompanionBridgeClient {
 
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
+      if (event.data instanceof ArrayBuffer) {
+        this.receiveMeshPreviewChunk(event.data);
+        return;
+      }
       const envelope = parseCompanionEnvelope(
         typeof event.data === 'string' ? event.data : '',
       );
@@ -328,6 +358,52 @@ export class CompanionBridgeClient {
     };
   }
 
+  private receiveMeshPreviewChunk(frameBytes: ArrayBuffer) {
+    const frame = decodeCompanionMeshPreviewFrame(frameBytes);
+    if (!frame) return;
+    const { header, bytes } = frame;
+    if (header.vertexCount * 9 > 96 * 1024 * 1024) return;
+
+    let transfer = this.meshPreviewTransfers.get(header.transferId);
+    if (!transfer) {
+      if (header.chunkIndex !== 0) return;
+      transfer = {
+        header,
+        chunks: new Array(header.chunkCount),
+        receivedBytes: 0,
+      };
+      this.meshPreviewTransfers.clear();
+      this.meshPreviewTransfers.set(header.transferId, transfer);
+    }
+
+    if (
+      transfer.header.objectId !== header.objectId ||
+      transfer.header.chunkCount !== header.chunkCount ||
+      transfer.header.vertexCount !== header.vertexCount ||
+      transfer.header.triangleCount !== header.triangleCount ||
+      header.chunkIndex >= transfer.chunks.length ||
+      transfer.chunks[header.chunkIndex]
+    ) {
+      return;
+    }
+    transfer.chunks[header.chunkIndex] = bytes;
+    transfer.receivedBytes += bytes.byteLength;
+    if (transfer.receivedBytes > 96 * 1024 * 1024) {
+      this.meshPreviewTransfers.delete(header.transferId);
+      return;
+    }
+
+    const completeChunks = collectCompleteMeshPreviewChunks(transfer.chunks);
+    if (completeChunks) {
+      const completed = assembleCompanionMeshPreview(
+        transfer.header,
+        completeChunks,
+      );
+      this.meshPreviewTransfers.delete(header.transferId);
+      if (completed) this.callbacks.onMeshPreview?.(completed);
+    }
+  }
+
   sendCommand(action: CompanionCommandAction): string | null {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.creds) {
       this.callbacks.onError('Sin conexión activa con LOOPA 2.1.');
@@ -355,6 +431,7 @@ export class CompanionBridgeClient {
   disconnect() {
     this.intentionallyClosed = true;
     this.creds = null;
+    this.meshPreviewTransfers.clear();
     saveCompanionCredentials(null);
     if (this.reconnectTimer) {
       window.clearTimeout(this.reconnectTimer);

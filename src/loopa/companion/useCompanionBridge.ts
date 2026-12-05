@@ -6,13 +6,17 @@ import {
   PROCEDURAL_PROTECTED_NOTICE,
 } from '../core/project/hierarchy';
 import type { EditSelectionMode } from '../core/mesh/operations';
+import type { PrimitiveType } from '../core/mesh/primitives';
 import type {
   ModifierSlot,
   ModifierType,
+  ModelerSettings,
   ObjectTransform,
   ProjectData,
   SceneData,
   SceneObjectData,
+  SculptSettings,
+  SculptBrushType,
   TransformTool,
   WorkMode,
 } from '../core/project/types';
@@ -24,12 +28,23 @@ import {
   CompanionEnvelope,
   CompanionObjectSummary,
   CompanionProjectSnapshot,
+  CompanionMaterialSummary,
   createCompanionEnvelope,
+  createCompanionMessageId,
   DeviceConnectedPayload,
   DeviceDisconnectedPayload,
   parseCompanionEnvelope,
   serializeModifierForCompanion,
 } from './protocol';
+import {
+  buildCompanionMeshPreview,
+  COMPANION_PREVIEW_CHUNK_BYTES,
+  encodeCompanionMeshPreviewFrame,
+} from './meshPreview';
+import {
+  getCompanionApiUrl,
+  getCompanionWebSocketUrl,
+} from './companionConnection';
 
 export type HostBridgeStatus =
   | 'idle'
@@ -41,6 +56,7 @@ export type HostBridgeStatus =
 export interface CompanionBridgeAdapterStore {
   project: ProjectData;
   activeScene: SceneData;
+  settings: ModelerSettings;
   renderedObjects: SceneObjectData[];
   selectedObjectId: string | null;
   selectedObjectIds: ReadonlySet<string>;
@@ -48,10 +64,15 @@ export interface CompanionBridgeAdapterStore {
   activeTool: TransformTool;
   workMode: WorkMode;
   editSelectionMode: EditSelectionMode;
+  sculptSettings: SculptSettings;
   selectObject: (id: string | null, additive?: boolean) => void;
   renameObject: (id: string, name: string) => void;
   toggleObjectVisibility: (id: string) => void;
   setActiveTool: (tool: TransformTool) => void;
+  setEditSelectionMode: (mode: EditSelectionMode) => void;
+  setSculptBrush: (brush: SculptBrushType) => void;
+  updateSculptSettings: (patch: Partial<SculptSettings>) => void;
+  addPrimitive: (type: PrimitiveType) => void;
   toggleWorkMode: (mode: WorkMode) => void;
   updateObjectTransform: (
     objectId: string,
@@ -69,6 +90,31 @@ export interface CompanionBridgeAdapterStore {
   startEditOperator: (type: EditOperatorType) => void;
   showToast: (msg: string) => void;
 }
+
+export type CompanionHostAppCommand = Extract<
+  CompanionCommandAction,
+  {
+    type:
+      | 'SWITCH_APP'
+      | 'SET_UV_SELECTION_MODE'
+      | 'SET_UV_TRANSFORM_TOOL'
+      | 'UV_UNWRAP'
+      | 'UV_PACK'
+      | 'UV_TOGGLE_CHECKER'
+      | 'SET_NODE_INTERACTION_MODE'
+      | 'NODE_OPEN_ADD_MENU'
+      | 'NODE_FIT_GRAPH'
+      | 'NODE_ORGANIZE'
+      | 'SELECT_MATERIAL'
+      | 'ASSIGN_MATERIAL'
+      | 'SET_DISPLAY_MODE';
+  }
+>;
+
+export type CompanionHostAppCommandResult = {
+  message?: string;
+  error?: string;
+};
 
 export interface CompanionPairingInfo {
   sessionId: string;
@@ -137,11 +183,25 @@ export function buildCompanionProjectSnapshot(
     objects: renderedObjects.map((o) =>
       buildLightweightObjectSummary(o, renderedObjects),
     ),
+      materials: (project.materials ?? []).map(
+        (material): CompanionMaterialSummary => ({
+          id: material.id,
+          name: material.name,
+          baseColor: material.baseColor,
+          metallic: material.metallic,
+          roughness: material.roughness,
+        }),
+      ),
     toolState: {
       activeTool: store.activeTool,
       workMode: store.workMode,
       editSelectionMode: store.editSelectionMode,
       activeAppId,
+        sculptBrush: store.sculptSettings.brush,
+        sculptRadius: store.sculptSettings.radius,
+        sculptStrength: store.sculptSettings.strength,
+        sculptSymmetry: { ...store.sculptSettings.symmetry },
+        displayMode: store.settings.displayMode,
       selectedObjectId: store.selectedObjectId,
       selectedObjectIds: Array.from(store.selectedObjectIds),
     },
@@ -149,15 +209,12 @@ export function buildCompanionProjectSnapshot(
   };
 }
 
-function resolveWebSocketUrl(): string {
-  if (typeof window === 'undefined') return 'ws://localhost:3000/ws/companion';
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/ws/companion`;
-}
-
 export function useCompanionBridge(
   store: CompanionBridgeAdapterStore,
   activeAppId: LoopaAppId | null,
+  onAppCommand?: (
+    action: CompanionHostAppCommand,
+  ) => CompanionHostAppCommandResult | void,
 ): UseCompanionBridgeResult {
   const [status, setStatus] = useState<HostBridgeStatus>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -173,6 +230,12 @@ export function useCompanionBridge(
   const isMountedRef = useRef(true);
   const isApplyingRemoteRef = useRef(false);
   const lastBroadcastSignatureRef = useRef<string>('');
+  const sentPreviewMeshesRef = useRef(
+    new Map<string, SceneObjectData['mesh']>(),
+  );
+  const queuedPreviewMeshIdsRef = useRef(new Set<string>());
+  const previewQueueRef = useRef(Promise.resolve());
+  const previewConnectionKeyRef = useRef('');
 
   storeRef.current = store;
   pairingRef.current = pairing;
@@ -188,12 +251,20 @@ export function useCompanionBridge(
       store.activeTool,
       store.workMode,
       store.editSelectionMode,
+      store.sculptSettings.brush,
+      store.sculptSettings.radius,
+      store.sculptSettings.strength,
+      store.sculptSettings.symmetry,
       store.selectedObjectId,
       store.selectedObjectIds,
+      store.project.materials,
+      store.settings.displayMode,
     ],
   );
   const snapshotRef = useRef<CompanionProjectSnapshot>(snapshot);
   snapshotRef.current = snapshot;
+  const onAppCommandRef = useRef(onAppCommand);
+  onAppCommandRef.current = onAppCommand;
 
   const snapshotSignature = useMemo(() => {
     return JSON.stringify({
@@ -203,6 +274,7 @@ export function useCompanionBridge(
       activeSceneName: snapshot.activeSceneName,
       collections: snapshot.collections,
       objects: snapshot.objects,
+      materials: snapshot.materials,
       toolState: snapshot.toolState,
     });
   }, [snapshot]);
@@ -286,6 +358,66 @@ export function useCompanionBridge(
           case 'SET_TOOL': {
             currentStore.setActiveTool(action.tool);
             replyResult(true, `Herramienta ${action.tool} activada`);
+            break;
+          }
+
+          case 'SET_EDIT_SELECTION_MODE': {
+            currentStore.setEditSelectionMode(action.mode);
+            replyResult(true, `Selección ${action.mode} activada`);
+            break;
+          }
+
+          case 'ADD_PRIMITIVE': {
+            currentStore.addPrimitive(action.primitiveType);
+            replyResult(true, `Primitiva ${action.primitiveType} añadida`);
+            break;
+          }
+
+          case 'SET_SCULPT_BRUSH': {
+            currentStore.setSculptBrush(action.brush);
+            replyResult(true, `Pincel ${action.brush} activado`);
+            break;
+          }
+
+          case 'UPDATE_SCULPT_SETTINGS': {
+            const symmetry = action.patch.symmetry;
+            currentStore.updateSculptSettings({
+              radius: action.patch.radius,
+              strength: action.patch.strength,
+              invert: action.patch.invert,
+              ...(symmetry
+                ? {
+                    symmetry: {
+                      x: symmetry.x ?? currentStore.sculptSettings.symmetry.x,
+                      y: symmetry.y ?? currentStore.sculptSettings.symmetry.y,
+                      z: symmetry.z ?? currentStore.sculptSettings.symmetry.z,
+                    },
+                  }
+                : {}),
+            });
+            replyResult(true, 'Parámetros de escultura actualizados');
+            break;
+          }
+
+          case 'SWITCH_APP':
+          case 'SET_UV_SELECTION_MODE':
+          case 'SET_UV_TRANSFORM_TOOL':
+          case 'UV_UNWRAP':
+          case 'UV_PACK':
+          case 'UV_TOGGLE_CHECKER':
+          case 'SET_NODE_INTERACTION_MODE':
+          case 'NODE_OPEN_ADD_MENU':
+          case 'NODE_FIT_GRAPH':
+          case 'NODE_ORGANIZE':
+          case 'SELECT_MATERIAL':
+          case 'ASSIGN_MATERIAL':
+          case 'SET_DISPLAY_MODE': {
+            const result = onAppCommandRef.current?.(action);
+            replyResult(
+              !result?.error,
+              result?.message ?? 'Herramienta de la suite actualizada',
+              result?.error,
+            );
             break;
           }
 
@@ -415,6 +547,68 @@ export function useCompanionBridge(
     [sendWsEnvelope],
   );
 
+  const sendMeshPreview = useCallback(
+    async (objectId: string): Promise<SceneObjectData['mesh'] | null> => {
+      const activePairing = pairingRef.current;
+      const socket = wsRef.current;
+      if (!activePairing || !socket || socket.readyState !== WebSocket.OPEN) {
+        return null;
+      }
+
+      const currentStore = storeRef.current;
+      const selected = currentStore.renderedObjects.find(
+        (object) => object.id === objectId,
+      );
+      if (!selected || selected.objectType !== 'mesh' || !selected.visible) {
+        return null;
+      }
+
+      const transferId = createCompanionMessageId('mesh');
+      let preview;
+      try {
+        preview = buildCompanionMeshPreview(selected, transferId);
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'No se pudo preparar la geometría del visor Companion.';
+        setError(message);
+        currentStore.showToast(message);
+        return null;
+      }
+
+      const chunkCount = Math.max(
+        1,
+        Math.ceil(preview.bytes.byteLength / COMPANION_PREVIEW_CHUNK_BYTES),
+      );
+      for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+        if (
+          pairingRef.current?.sessionId !== activePairing.sessionId ||
+          wsRef.current !== socket ||
+          socket.readyState !== WebSocket.OPEN
+        ) {
+          return null;
+        }
+        const start = chunkIndex * COMPANION_PREVIEW_CHUNK_BYTES;
+        const bytes = preview.bytes.subarray(
+          start,
+          Math.min(start + COMPANION_PREVIEW_CHUNK_BYTES, preview.bytes.byteLength),
+        );
+        const header = {
+          ...preview.header,
+          chunkIndex,
+          chunkCount,
+        };
+        socket.send(encodeCompanionMeshPreviewFrame(header, bytes));
+        if (socket.bufferedAmount > 512 * 1024) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 16));
+        }
+      }
+      return selected.mesh;
+    },
+    [],
+  );
+
   const connectHostWebSocket = useCallback(
     (sessionId: string, hostSecret: string) => {
       if (reconnectTimerRef.current) {
@@ -433,7 +627,7 @@ export function useCompanionBridge(
       setStatus((prev) => (prev === 'connected' ? 'reconnecting' : 'connecting'));
       setError(null);
 
-      const ws = new WebSocket(resolveWebSocketUrl());
+      const ws = new WebSocket(getCompanionWebSocketUrl());
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -537,7 +731,7 @@ export function useCompanionBridge(
       if (existing?.hostSecret) {
         headers['x-loopa-host-secret'] = existing.hostSecret;
       }
-      const res = await fetch('/api/companion/pairing', {
+      const res = await fetch(getCompanionApiUrl('/pairing'), {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -551,7 +745,7 @@ export function useCompanionBridge(
         if (res.status === 404 && existing) {
           pairingRef.current = null;
           setPairing(null);
-          const retry = await fetch('/api/companion/pairing', {
+          const retry = await fetch(getCompanionApiUrl('/pairing'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -646,7 +840,9 @@ export function useCompanionBridge(
     const current = pairingRef.current;
     if (!current) return;
     const res = await fetch(
-      `/api/companion/sessions/${encodeURIComponent(current.sessionId)}/disconnect`,
+      getCompanionApiUrl(
+        `/sessions/${encodeURIComponent(current.sessionId)}/disconnect`,
+      ),
       {
         method: 'POST',
         headers: {
@@ -668,7 +864,9 @@ export function useCompanionBridge(
     const current = pairingRef.current;
     if (!current) return;
     const res = await fetch(
-      `/api/companion/sessions/${encodeURIComponent(current.sessionId)}/disconnect`,
+      getCompanionApiUrl(
+        `/sessions/${encodeURIComponent(current.sessionId)}/disconnect`,
+      ),
       {
         method: 'POST',
         headers: {
@@ -714,6 +912,98 @@ export function useCompanionBridge(
       }
     };
   }, [pairing?.sessionId, sendWsEnvelope, snapshotSignature, status]);
+
+  const visibleMeshObjects = useMemo(
+    () =>
+      store.renderedObjects.filter(
+        (object) => object.objectType === 'mesh' && object.visible,
+      ),
+    [store.renderedObjects],
+  );
+  const connectedPreviewDeviceKey = devices
+    .filter((device) => device.status === 'connected')
+    .map((device) => device.deviceId)
+    .sort()
+    .join(',');
+
+  const queueMeshPreview = useCallback(
+    (objectId: string) => {
+      if (queuedPreviewMeshIdsRef.current.has(objectId)) return;
+      queuedPreviewMeshIdsRef.current.add(objectId);
+
+      const sendQueuedPreview = async () => {
+        try {
+          while (true) {
+            const object = storeRef.current.renderedObjects.find(
+              (candidate) =>
+                candidate.id === objectId &&
+                candidate.objectType === 'mesh' &&
+                candidate.visible,
+            );
+            if (!object) {
+              sentPreviewMeshesRef.current.delete(objectId);
+              return;
+            }
+            if (sentPreviewMeshesRef.current.get(objectId) === object.mesh) {
+              return;
+            }
+
+            const sentMesh = await sendMeshPreview(objectId);
+            if (!sentMesh) return;
+            sentPreviewMeshesRef.current.set(objectId, sentMesh);
+          }
+        } finally {
+          queuedPreviewMeshIdsRef.current.delete(objectId);
+        }
+      };
+
+      previewQueueRef.current = previewQueueRef.current
+        .then(sendQueuedPreview)
+        .catch((error: unknown) => {
+          const message =
+            error instanceof Error
+              ? error.message
+              : 'No se pudo sincronizar la geometría del visor Companion.';
+          setError(message);
+          storeRef.current.showToast(message);
+        });
+    },
+    [sendMeshPreview],
+  );
+
+  useEffect(() => {
+    const connectionKey = `${pairing?.sessionId ?? ''}:${connectedPreviewDeviceKey}`;
+    if (previewConnectionKeyRef.current !== connectionKey) {
+      previewConnectionKeyRef.current = connectionKey;
+      sentPreviewMeshesRef.current.clear();
+    }
+
+    const visibleObjectIds = new Set(
+      visibleMeshObjects.map((object) => object.id),
+    );
+    for (const objectId of sentPreviewMeshesRef.current.keys()) {
+      if (!visibleObjectIds.has(objectId)) {
+        sentPreviewMeshesRef.current.delete(objectId);
+      }
+    }
+
+    if (status !== 'connected' || !connectedPreviewDeviceKey) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      for (const object of visibleMeshObjects) {
+        queueMeshPreview(object.id);
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [
+    connectedPreviewDeviceKey,
+    pairing?.sessionId,
+    queueMeshPreview,
+    status,
+    visibleMeshObjects,
+  ]);
 
   useEffect(() => {
     isMountedRef.current = true;

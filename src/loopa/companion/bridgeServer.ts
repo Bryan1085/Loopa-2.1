@@ -16,6 +16,8 @@ import {
   sanitizeDeviceName,
   validateCommandAction,
 } from './protocol.ts';
+import { decodeCompanionMeshPreviewFrame } from './meshPreview.ts';
+import { getConfiguredCompanionOrigins } from './companionOriginPolicy.ts';
 
 const PAIRING_TTL_MS = 5 * 60 * 1000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -92,6 +94,7 @@ function safeEqualSecret(a: string, b: string): boolean {
 
 export function createCompanionBridgeServer(): CompanionBridgeRuntime {
   const sessions = new Map<string, BridgeSession>();
+  const allowedOrigins = getConfiguredCompanionOrigins();
   const pairingTokens = new Map<string, PairingTokenRecord>();
   const shortCodeIndex = new Map<string, string>();
   const deviceTokens = new Map<string, DeviceTokenRecord>();
@@ -725,6 +728,11 @@ export function createCompanionBridgeServer(): CompanionBridgeRuntime {
       if (pathname !== '/ws/companion') {
         return; // Allow Vite HMR or other upgrade listeners to handle it
       }
+      const origin = request.headers.origin;
+      if (origin && allowedOrigins.size > 0 && !allowedOrigins.has(origin)) {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        return;
+      }
 
       wss!.handleUpgrade(request, socket, head, (ws) => {
         wss!.emit('connection', ws, request);
@@ -747,7 +755,39 @@ export function createCompanionBridgeServer(): CompanionBridgeRuntime {
         if (ctx) ctx.isAlive = true;
       });
 
-      ws.on('message', (data) => {
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) {
+          const ctx = socketContexts.get(ws);
+          const frameBytes = Array.isArray(data)
+            ? Buffer.concat(data)
+            : Buffer.isBuffer(data)
+              ? data
+              : Buffer.from(data);
+          const frame = decodeCompanionMeshPreviewFrame(frameBytes);
+          if (!frame || frame.header.type !== 'MESH_PREVIEW') {
+            sendConnectionError(ws, ctx?.sessionId ?? 'unknown', {
+              code: 'INVALID_MESSAGE',
+              message: 'Vista 3D Companion inválida.',
+            });
+            return;
+          }
+          if (!ctx || ctx.role !== 'host') {
+            sendConnectionError(ws, ctx?.sessionId ?? 'unknown', {
+              code: 'UNAUTHORIZED',
+              message: 'Solo LOOPA 2.1 puede transmitir la geometría de vista previa.',
+            });
+            return;
+          }
+          const session = sessions.get(ctx.sessionId);
+          if (!session) return;
+          for (const companion of session.companions.values()) {
+            if (companion.socket?.readyState === WebSocket.OPEN) {
+              companion.socket.send(frameBytes, { binary: true });
+            }
+          }
+          return;
+        }
+
         const text = typeof data === 'string' ? data : data.toString('utf8');
         const envelope = parseCompanionEnvelope(text);
         if (!envelope) {

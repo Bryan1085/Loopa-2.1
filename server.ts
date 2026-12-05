@@ -4,6 +4,7 @@ import path from 'node:path';
 import express from 'express';
 import { GoogleGenAI } from '@google/genai';
 import { createCompanionBridgeServer } from './src/loopa/companion/bridgeServer.ts';
+import { getConfiguredCompanionOrigins } from './src/loopa/companion/companionOriginPolicy.ts';
 import { createNodeAssistantRouter } from './src/loopa/core/nodes/assistantRouter.ts';
 
 function getAiClient(): GoogleGenAI | null {
@@ -21,6 +22,32 @@ function getAiClient(): GoogleGenAI | null {
 
 async function startServer() {
   const app = express();
+  const allowedCompanionOrigins = getConfiguredCompanionOrigins();
+  app.use('/api/companion', (req, res, next) => {
+    const origin = req.get('origin');
+    if (origin && allowedCompanionOrigins.size > 0) {
+      if (!allowedCompanionOrigins.has(origin)) {
+        res.sendStatus(403);
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, X-Loopa-Host-Secret',
+      );
+    }
+    if (req.method === 'OPTIONS') {
+      if (!origin || !allowedCompanionOrigins.has(origin)) {
+        res.sendStatus(403);
+        return;
+      }
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
   const companionBridge = createCompanionBridgeServer();
