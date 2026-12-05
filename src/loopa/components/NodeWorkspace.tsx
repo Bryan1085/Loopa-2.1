@@ -1,8 +1,10 @@
-import React, { forwardRef, useMemo } from 'react';
-import { Layers, Plus, Sparkles } from 'lucide-react';
+import React, { forwardRef, useMemo, useState } from 'react';
+import { Layers, Plus, Sparkles, Wrench } from 'lucide-react';
 import {
+  connectProceduralNodeSockets,
   createDefaultProceduralGraph,
   createNoiseDeformDemoProceduralGraph,
+  createProceduralNode,
   createSecondDemoProceduralGraph,
   ProceduralNodeGraph,
 } from '../core/nodes/nodeGraphTypes';
@@ -16,6 +18,7 @@ import {
   NodeEditorCanvasHandle,
   NodeEditorInteractionMode,
 } from './NodeEditorCanvas';
+import { NodeCreatorPanel, type NodeCreatorTab } from './NodeCreatorPanel';
 
 export type NodeDemoPresetId = 'demo1' | 'demo2' | 'demo3';
 
@@ -99,7 +102,19 @@ export const NodeWorkspace = forwardRef<
       return proceduralObjects[0] ?? null;
     }, [proceduralObjects, selectedObject]);
 
-    const [demoLoadCount, setDemoLoadCount] = React.useState(0);
+    const [demoLoadCount, setDemoLoadCount] = useState(0);
+    const [creatorOpen, setCreatorOpen] = useState(false);
+    const [creatorInitialTab, setCreatorInitialTab] =
+      useState<NodeCreatorTab>('library');
+    const [creatorEditNodeId, setCreatorEditNodeId] = useState<string | null>(
+      null,
+    );
+
+    const openCreator = (tab: NodeCreatorTab = 'library', editId: string | null = null) => {
+      setCreatorEditNodeId(editId);
+      setCreatorInitialTab(tab);
+      setCreatorOpen(true);
+    };
 
     const applyDemoPreset = (preset: NodeDemoPresetId) => {
       const demoGraph = getDemoProceduralGraph(preset);
@@ -109,6 +124,55 @@ export const NodeWorkspace = forwardRef<
       } else {
         onCreateProceduralObject(demoGraph, 'Geometría Procedural');
       }
+    };
+
+    const handleInsertCustomNode = (nodeType: string) => {
+      if (!activeProceduralObj || !activeProceduralObj.proceduralNodeGraph) {
+        const customNode = createProceduralNode(nodeType, { x: 160, y: 140 });
+        const outputNode = createProceduralNode('group_output', { x: 520, y: 150 });
+        const baseGraph: ProceduralNodeGraph = {
+          version: 1,
+          nodes: [customNode, outputNode],
+          links: [],
+        };
+        const outSocket = customNode.outputs.find((o) => o.type === 'geometry');
+        const wired = outSocket
+          ? connectProceduralNodeSockets(
+              baseGraph,
+              customNode.id,
+              outSocket.id,
+              outputNode.id,
+              'geometry',
+            ) ?? baseGraph
+          : baseGraph;
+        onCreateProceduralObject(wired, customNode.title || 'Nodo Personalizado');
+        return;
+      }
+
+      const cur = activeProceduralObj.proceduralNodeGraph;
+      const maxX = cur.nodes.reduce(
+        (m, n) => Math.max(m, n.position?.x ?? 0),
+        120,
+      );
+      const avgY =
+        cur.nodes.length > 0
+          ? Math.round(
+              cur.nodes.reduce((sum, n) => sum + (n.position?.y ?? 140), 0) /
+                cur.nodes.length,
+            )
+          : 140;
+      const created = createProceduralNode(nodeType, {
+        x: Math.min(maxX + 40, 620),
+        y: avgY + 120,
+      });
+      onUpdateObjectProceduralGraph(
+        activeProceduralObj.id,
+        {
+          ...cur,
+          nodes: [...cur.nodes, created],
+        },
+        true,
+      );
     };
 
     const toolbarStart = (
@@ -168,70 +232,104 @@ export const NodeWorkspace = forwardRef<
           <Plus className="h-3.5 w-3.5 text-[#38bdf8]" />
           <span className="hidden sm:inline">Nuevo</span>
         </button>
+
+        <button
+          type="button"
+          data-testid="open-node-creator-btn"
+          onClick={() => openCreator('library', null)}
+          title="Abrir LOOPA Node Creator para crear, importar o generar nodos con IA"
+          className="flex h-8 items-center gap-1 rounded border border-[#14b8a6]/70 bg-[#122624] px-2 text-[10px] font-semibold text-[#99f6e4] hover:border-[#14b8a6] hover:bg-[#173330]"
+        >
+          <Wrench className="h-3.5 w-3.5 text-[#14b8a6]" />
+          <span>Node Creator</span>
+        </button>
       </div>
     );
 
-    if (!activeProceduralObj || !activeProceduralObj.proceduralNodeGraph) {
-      return (
-        <div
-          data-testid="procedural-node-empty-state"
-          className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#121418] p-6 text-center"
-        >
-          <p className="max-w-sm text-xs text-[#cbd5e1]">
-            Este objeto es una malla poligonal directa. Crea un objeto procedural
-            para construir geometría mediante nodos en tiempo real.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                onCreateProceduralObject(
-                  createDefaultProceduralGraph(),
-                  'Geometría Procedural',
-                )
-              }
-              className="flex h-9 items-center gap-1.5 rounded-md border border-[#38bdf8]/70 bg-[#15202b] px-3.5 text-xs font-semibold text-[#e0f2fe] hover:border-[#38bdf8] hover:bg-[#1e2f40]"
-            >
-              <Plus className="h-4 w-4 text-[#38bdf8]" />
-              Crear objeto procedural
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onCreateProceduralObject(
-                  createSecondDemoProceduralGraph(),
-                  'Instancias Procedurales',
-                )
-              }
-              className="flex h-9 items-center gap-1.5 rounded-md border border-[#343a46] bg-[#181b22] px-3.5 text-xs font-medium text-[#cbd5e1] hover:border-[#38bdf8]"
-            >
-              Demo Distribución e Instancias
-            </button>
-          </div>
-        </div>
-      );
-    }
-
     return (
-      <NodeEditorCanvas
-        ref={ref}
-        viewKey={`${activeProceduralObj.id}:${demoLoadCount}`}
-        graph={activeProceduralObj.proceduralNodeGraph}
-        materials={materials}
-        objects={objects}
-        screenModifiers={screenModifiers}
-        onEffectiveModifiersChange={onEffectiveModifiersChange}
-        interactionMode={interactionMode}
-        onInteractionModeChange={onInteractionModeChange}
-        onSelectionCountChange={onSelectionCountChange}
-        toolbarStart={toolbarStart}
-        onBeginEdit={onPushNodeHistory}
-        onChange={(nextGraph) =>
-          onUpdateObjectProceduralGraph(activeProceduralObj.id, nextGraph, false)
-        }
-        onUndo={onUndo}
-        onRedo={onRedo}
-      />
+      <div className="relative h-full w-full overflow-hidden">
+        {!activeProceduralObj || !activeProceduralObj.proceduralNodeGraph ? (
+          <div
+            data-testid="procedural-node-empty-state"
+            className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#121418] p-6 text-center"
+          >
+            <p className="max-w-sm text-xs text-[#cbd5e1]">
+              Este objeto es una malla poligonal directa. Crea un objeto procedural
+              para construir geometría mediante nodos en tiempo real.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  onCreateProceduralObject(
+                    createDefaultProceduralGraph(),
+                    'Geometría Procedural',
+                  )
+                }
+                className="flex h-9 items-center gap-1.5 rounded-md border border-[#38bdf8]/70 bg-[#15202b] px-3.5 text-xs font-semibold text-[#e0f2fe] hover:border-[#38bdf8] hover:bg-[#1e2f40]"
+              >
+                <Plus className="h-4 w-4 text-[#38bdf8]" />
+                Crear objeto procedural
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onCreateProceduralObject(
+                    createSecondDemoProceduralGraph(),
+                    'Instancias Procedurales',
+                  )
+                }
+                className="flex h-9 items-center gap-1.5 rounded-md border border-[#343a46] bg-[#181b22] px-3.5 text-xs font-medium text-[#cbd5e1] hover:border-[#38bdf8]"
+              >
+                Demo Distribución e Instancias
+              </button>
+              <button
+                type="button"
+                data-testid="empty-open-node-creator-btn"
+                onClick={() => openCreator('library', null)}
+                className="flex h-9 items-center gap-1.5 rounded-md border border-[#14b8a6]/70 bg-[#122624] px-3.5 text-xs font-semibold text-[#99f6e4] hover:border-[#14b8a6]"
+              >
+                <Wrench className="h-4 w-4 text-[#14b8a6]" />
+                LOOPA Node Creator
+              </button>
+            </div>
+          </div>
+        ) : (
+          <NodeEditorCanvas
+            ref={ref}
+            viewKey={`${activeProceduralObj.id}:${demoLoadCount}`}
+            graph={activeProceduralObj.proceduralNodeGraph}
+            materials={materials}
+            objects={objects}
+            screenModifiers={screenModifiers}
+            onEffectiveModifiersChange={onEffectiveModifiersChange}
+            interactionMode={interactionMode}
+            onInteractionModeChange={onInteractionModeChange}
+            onSelectionCountChange={onSelectionCountChange}
+            toolbarStart={toolbarStart}
+            onOpenCustomNodeCreator={(customId) => openCreator('editor', customId)}
+            onBeginEdit={onPushNodeHistory}
+            onChange={(nextGraph) =>
+              onUpdateObjectProceduralGraph(
+                activeProceduralObj.id,
+                nextGraph,
+                false,
+              )
+            }
+            onUndo={onUndo}
+            onRedo={onRedo}
+          />
+        )}
+
+        {creatorOpen && (
+          <NodeCreatorPanel
+            initialTab={creatorInitialTab}
+            initialEditNodeId={creatorEditNodeId}
+            onClose={() => setCreatorOpen(false)}
+            onInsertNodeToGraph={handleInsertCustomNode}
+          />
+        )}
+      </div>
     );
   },
 );

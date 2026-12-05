@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { CustomNodeDefinitionSnapshot } from './customNodeTypes';
+
 export type ProceduralSocketType =
   | 'geometry'
   | 'vector'
@@ -18,6 +20,8 @@ export type ProceduralNodeCategory =
   | 'operations'
   | 'distribution'
   | 'deformation'
+  | 'utilities'
+  | 'custom'
   | 'output';
 
 export interface ProceduralNodeSocket {
@@ -29,11 +33,12 @@ export interface ProceduralNodeSocket {
   multiInput?: boolean;
 }
 
-export type ProceduralNodeType =
+export type NativeProceduralNodeType =
   | 'cube'
   | 'uv_sphere'
   | 'cylinder'
   | 'grid'
+  | 'primitive_generator'
   | 'transform_geometry'
   | 'set_position'
   | 'join_geometry'
@@ -45,7 +50,11 @@ export type ProceduralNodeType =
   | 'random_value'
   | 'noise_texture'
   | 'object_info'
+  | 'separate_xyz'
+  | 'math'
   | 'group_output';
+
+export type ProceduralNodeType = NativeProceduralNodeType | (string & {});
 
 export interface ProceduralNodeItem {
   id: string;
@@ -59,6 +68,8 @@ export interface ProceduralNodeItem {
   params: Record<string, unknown>;
   expanded?: boolean;
   collapsed?: boolean;
+  customVersion?: string;
+  customDefinition?: CustomNodeDefinitionSnapshot;
 }
 
 export interface ProceduralNodeLink {
@@ -108,8 +119,439 @@ export const PROCEDURAL_CATEGORY_LABELS: Record<ProceduralNodeCategory, string> 
   operations: 'Operaciones',
   distribution: 'Distribución',
   deformation: 'Deformación y Datos',
+  utilities: 'Utilidades',
+  custom: 'Custom Nodes',
   output: 'Salida',
 };
+
+export type MathOperationId =
+  | 'add'
+  | 'subtract'
+  | 'multiply'
+  | 'divide'
+  | 'power'
+  | 'modulo'
+  | 'minimum'
+  | 'maximum'
+  | 'sqrt'
+  | 'abs'
+  | 'negate'
+  | 'round'
+  | 'floor'
+  | 'ceil'
+  | 'fraction'
+  | 'exp'
+  | 'log'
+  | 'log10'
+  | 'sin'
+  | 'cos'
+  | 'tan'
+  | 'asin'
+  | 'acos'
+  | 'atan'
+  | 'clamp'
+  | 'snap'
+  | 'ping_pong'
+  | 'wrap'
+  | 'compare'
+  | 'smooth_min'
+  | 'smooth_max';
+
+export interface MathOperationGroup {
+  label: string;
+  options: Array<{ id: MathOperationId; label: string }>;
+}
+
+export const MATH_OPERATION_GROUPS: MathOperationGroup[] = [
+  {
+    label: 'Básicas',
+    options: [
+      { id: 'add', label: 'Add (Sumar)' },
+      { id: 'subtract', label: 'Subtract (Restar)' },
+      { id: 'multiply', label: 'Multiply (Multiplicar)' },
+      { id: 'divide', label: 'Divide (Dividir)' },
+      { id: 'power', label: 'Power (Potencia)' },
+      { id: 'modulo', label: 'Modulo (Módulo)' },
+      { id: 'minimum', label: 'Minimum (Mínimo)' },
+      { id: 'maximum', label: 'Maximum (Máximo)' },
+    ],
+  },
+  {
+    label: 'Matemáticas',
+    options: [
+      { id: 'sqrt', label: 'Square Root (Raíz cuadrada)' },
+      { id: 'abs', label: 'Absolute (Valor absoluto)' },
+      { id: 'negate', label: 'Negate (Negativo)' },
+      { id: 'round', label: 'Round (Redondear)' },
+      { id: 'floor', label: 'Floor (Piso)' },
+      { id: 'ceil', label: 'Ceil (Techo)' },
+      { id: 'fraction', label: 'Fraction (Fracción)' },
+      { id: 'exp', label: 'Exponential (Exp)' },
+      { id: 'log', label: 'Logarithm (Ln)' },
+      { id: 'log10', label: 'Logarithm Base 10 (Log10)' },
+    ],
+  },
+  {
+    label: 'Trigonométricas (Radianes)',
+    options: [
+      { id: 'sin', label: 'Sine (Seno)' },
+      { id: 'cos', label: 'Cosine (Coseno)' },
+      { id: 'tan', label: 'Tangent (Tangente)' },
+      { id: 'asin', label: 'Arcsine (Arcoseno)' },
+      { id: 'acos', label: 'Arccosine (Arcocoseno)' },
+      { id: 'atan', label: 'Arctangent (Arcotangente)' },
+    ],
+  },
+  {
+    label: 'Avanzadas',
+    options: [
+      { id: 'clamp', label: 'Clamp (Limitar)' },
+      { id: 'snap', label: 'Snap (Ajustar a paso)' },
+      { id: 'ping_pong', label: 'Ping-Pong' },
+      { id: 'wrap', label: 'Wrap (Envolver)' },
+      { id: 'compare', label: 'Compare (Comparar)' },
+      { id: 'smooth_min', label: 'Smooth Minimum' },
+      { id: 'smooth_max', label: 'Smooth Maximum' },
+    ],
+  },
+];
+
+const ALL_MATH_OP_MAP = new Map<MathOperationId, { id: MathOperationId; label: string; isTrig: boolean }>(
+  MATH_OPERATION_GROUPS.flatMap((group) =>
+    group.options.map((opt) => [
+      opt.id,
+      {
+        id: opt.id,
+        label: opt.label,
+        isTrig: group.label.startsWith('Trigonom'),
+      },
+    ]),
+  ),
+);
+
+const UNARY_MATH_OPS = new Set<MathOperationId>([
+  'sqrt',
+  'abs',
+  'negate',
+  'round',
+  'floor',
+  'ceil',
+  'fraction',
+  'exp',
+  'log',
+  'log10',
+  'sin',
+  'cos',
+  'tan',
+  'asin',
+  'acos',
+  'atan',
+]);
+
+const DEFAULT_B_ONE_OPS = new Set<MathOperationId>([
+  'multiply',
+  'divide',
+  'power',
+  'modulo',
+  'snap',
+  'ping_pong',
+]);
+
+export function normalizeMathOperationId(op: unknown): MathOperationId {
+  if (typeof op === 'string' && ALL_MATH_OP_MAP.has(op as MathOperationId)) {
+    return op as MathOperationId;
+  }
+  return 'add';
+}
+
+export function getMathOperationMeta(op: unknown): {
+  id: MathOperationId;
+  label: string;
+  isTrig: boolean;
+  inputs: ProceduralSocketDefinition[];
+  outputs: ProceduralSocketDefinition[];
+} {
+  const id = normalizeMathOperationId(op);
+  const info = ALL_MATH_OP_MAP.get(id)!;
+
+  if (UNARY_MATH_OPS.has(id)) {
+    return {
+      id,
+      label: info.label,
+      isTrig: info.isTrig,
+      inputs: [{ id: 'a', name: 'A', type: 'float', defaultValue: id === 'sqrt' || id === 'log' || id === 'log10' ? 1 : 0 }],
+      outputs: [{ id: 'value', name: 'Value', type: 'float' }],
+    };
+  }
+
+  if (id === 'clamp' || id === 'wrap') {
+    return {
+      id,
+      label: info.label,
+      isTrig: false,
+      inputs: [
+        { id: 'a', name: 'Value', type: 'float', defaultValue: 0 },
+        { id: 'min', name: 'Min', type: 'float', defaultValue: 0 },
+        { id: 'max', name: 'Max', type: 'float', defaultValue: 1 },
+      ],
+      outputs: [{ id: 'value', name: 'Value', type: 'float' }],
+    };
+  }
+
+  if (id === 'compare') {
+    return {
+      id,
+      label: info.label,
+      isTrig: false,
+      inputs: [
+        { id: 'a', name: 'A', type: 'float', defaultValue: 0 },
+        { id: 'b', name: 'B', type: 'float', defaultValue: 0 },
+        { id: 'epsilon', name: 'Epsilon', type: 'float', defaultValue: 0.001 },
+      ],
+      outputs: [{ id: 'value', name: 'Boolean', type: 'boolean' }],
+    };
+  }
+
+  if (id === 'smooth_min' || id === 'smooth_max') {
+    return {
+      id,
+      label: info.label,
+      isTrig: false,
+      inputs: [
+        { id: 'a', name: 'A', type: 'float', defaultValue: 0 },
+        { id: 'b', name: 'B', type: 'float', defaultValue: 0 },
+        { id: 'distance', name: 'Distance', type: 'float', defaultValue: 0.5 },
+      ],
+      outputs: [{ id: 'value', name: 'Value', type: 'float' }],
+    };
+  }
+
+  const secondLabel = id === 'snap' ? 'Increment' : id === 'ping_pong' ? 'Scale' : 'B';
+  return {
+    id,
+    label: info.label,
+    isTrig: false,
+    inputs: [
+      { id: 'a', name: 'A', type: 'float', defaultValue: 0 },
+      {
+        id: 'b',
+        name: secondLabel,
+        type: 'float',
+        defaultValue: DEFAULT_B_ONE_OPS.has(id) ? 1 : 0,
+      },
+    ],
+    outputs: [{ id: 'value', name: 'Value', type: 'float' }],
+  };
+}
+
+export type PrimitiveGeneratorKind =
+  | 'cube'
+  | 'uv_sphere'
+  | 'icosphere'
+  | 'cylinder'
+  | 'cone'
+  | 'torus'
+  | 'grid'
+  | 'circle'
+  | 'line';
+
+export const PRIMITIVE_GENERATOR_OPTIONS: Array<{
+  id: PrimitiveGeneratorKind;
+  label: string;
+}> = [
+  { id: 'cube', label: 'Cube' },
+  { id: 'uv_sphere', label: 'UV Sphere' },
+  { id: 'icosphere', label: 'Icosphere' },
+  { id: 'cylinder', label: 'Cylinder' },
+  { id: 'cone', label: 'Cone' },
+  { id: 'torus', label: 'Torus' },
+  { id: 'grid', label: 'Grid' },
+  { id: 'circle', label: 'Circle' },
+  { id: 'line', label: 'Line' },
+];
+
+export function normalizePrimitiveGeneratorKind(kind: unknown): PrimitiveGeneratorKind {
+  if (
+    typeof kind === 'string' &&
+    PRIMITIVE_GENERATOR_OPTIONS.some((opt) => opt.id === kind)
+  ) {
+    return kind as PrimitiveGeneratorKind;
+  }
+  return 'cube';
+}
+
+export function getPrimitiveGeneratorMeta(kind: unknown): {
+  id: PrimitiveGeneratorKind;
+  label: string;
+  inputs: ProceduralSocketDefinition[];
+  outputs: ProceduralSocketDefinition[];
+  defaultParams: Record<string, unknown>;
+} {
+  const id = normalizePrimitiveGeneratorKind(kind);
+  const outputs: ProceduralSocketDefinition[] = [
+    { id: 'geometry', name: 'Geometry', type: 'geometry' },
+  ];
+
+  switch (id) {
+    case 'cube':
+      return {
+        id,
+        label: 'Cube',
+        inputs: [
+          { id: 'size_x', name: 'Size X', type: 'float', defaultValue: 2.0 },
+          { id: 'size_y', name: 'Size Y', type: 'float', defaultValue: 2.0 },
+          { id: 'size_z', name: 'Size Z', type: 'float', defaultValue: 2.0 },
+          { id: 'vertices_x', name: 'Vertices X', type: 'integer', defaultValue: 2 },
+          { id: 'vertices_y', name: 'Vertices Y', type: 'integer', defaultValue: 2 },
+          { id: 'vertices_z', name: 'Vertices Z', type: 'integer', defaultValue: 2 },
+        ],
+        outputs,
+        defaultParams: {
+          primitive: 'cube',
+          size_x: 2.0,
+          size_y: 2.0,
+          size_z: 2.0,
+          vertices_x: 2,
+          vertices_y: 2,
+          vertices_z: 2,
+        },
+      };
+    case 'uv_sphere':
+      return {
+        id,
+        label: 'UV Sphere',
+        inputs: [
+          { id: 'radius', name: 'Radius', type: 'float', defaultValue: 1.0 },
+          { id: 'segments', name: 'Segments', type: 'integer', defaultValue: 16 },
+          { id: 'rings', name: 'Rings', type: 'integer', defaultValue: 12 },
+        ],
+        outputs,
+        defaultParams: { primitive: 'uv_sphere', radius: 1.0, segments: 16, rings: 12 },
+      };
+    case 'icosphere':
+      return {
+        id,
+        label: 'Icosphere',
+        inputs: [
+          { id: 'radius', name: 'Radius', type: 'float', defaultValue: 1.0 },
+          { id: 'subdivisions', name: 'Subdivision Level', type: 'integer', defaultValue: 2 },
+        ],
+        outputs,
+        defaultParams: { primitive: 'icosphere', radius: 1.0, subdivisions: 2 },
+      };
+    case 'cylinder':
+      return {
+        id,
+        label: 'Cylinder',
+        inputs: [
+          { id: 'radius', name: 'Radius', type: 'float', defaultValue: 1.0 },
+          { id: 'depth', name: 'Depth', type: 'float', defaultValue: 2.0 },
+          { id: 'verts', name: 'Vertices', type: 'integer', defaultValue: 16 },
+          { id: 'fill_caps', name: 'Fill Caps', type: 'boolean', defaultValue: true },
+        ],
+        outputs,
+        defaultParams: {
+          primitive: 'cylinder',
+          radius: 1.0,
+          depth: 2.0,
+          verts: 16,
+          fill_caps: true,
+        },
+      };
+    case 'cone':
+      return {
+        id,
+        label: 'Cone',
+        inputs: [
+          { id: 'radius_top', name: 'Radius Top', type: 'float', defaultValue: 0.0 },
+          { id: 'radius_bottom', name: 'Radius Bottom', type: 'float', defaultValue: 1.0 },
+          { id: 'depth', name: 'Depth', type: 'float', defaultValue: 2.0 },
+          { id: 'verts', name: 'Vertices', type: 'integer', defaultValue: 16 },
+          { id: 'fill_caps', name: 'Fill Caps', type: 'boolean', defaultValue: true },
+        ],
+        outputs,
+        defaultParams: {
+          primitive: 'cone',
+          radius_top: 0.0,
+          radius_bottom: 1.0,
+          depth: 2.0,
+          verts: 16,
+          fill_caps: true,
+        },
+      };
+    case 'torus':
+      return {
+        id,
+        label: 'Torus',
+        inputs: [
+          { id: 'major_radius', name: 'Major Radius', type: 'float', defaultValue: 1.0 },
+          { id: 'minor_radius', name: 'Minor Radius', type: 'float', defaultValue: 0.35 },
+          { id: 'major_segments', name: 'Major Segments', type: 'integer', defaultValue: 24 },
+          { id: 'minor_segments', name: 'Minor Segments', type: 'integer', defaultValue: 12 },
+        ],
+        outputs,
+        defaultParams: {
+          primitive: 'torus',
+          major_radius: 1.0,
+          minor_radius: 0.35,
+          major_segments: 24,
+          minor_segments: 12,
+        },
+      };
+    case 'grid':
+      return {
+        id,
+        label: 'Grid',
+        inputs: [
+          { id: 'size_x', name: 'Size X', type: 'float', defaultValue: 4.0 },
+          { id: 'size_y', name: 'Size Y', type: 'float', defaultValue: 4.0 },
+          { id: 'verts_x', name: 'Vertices X', type: 'integer', defaultValue: 6 },
+          { id: 'verts_y', name: 'Vertices Y', type: 'integer', defaultValue: 6 },
+        ],
+        outputs,
+        defaultParams: {
+          primitive: 'grid',
+          size_x: 4.0,
+          size_y: 4.0,
+          verts_x: 6,
+          verts_y: 6,
+        },
+      };
+    case 'circle':
+      return {
+        id,
+        label: 'Circle',
+        inputs: [
+          { id: 'radius', name: 'Radius', type: 'float', defaultValue: 1.0 },
+          { id: 'verts', name: 'Vertices', type: 'integer', defaultValue: 24 },
+        ],
+        outputs,
+        defaultParams: {
+          primitive: 'circle',
+          radius: 1.0,
+          verts: 24,
+          fill_type: 'ngon',
+        },
+      };
+    case 'line':
+      return {
+        id,
+        label: 'Line',
+        inputs: [
+          { id: 'start_position', name: 'Start', type: 'vector', defaultValue: [0, 0, 0] },
+          { id: 'end_position', name: 'End', type: 'vector', defaultValue: [0, 0, 2] },
+          { id: 'count', name: 'Count', type: 'integer', defaultValue: 4 },
+        ],
+        outputs,
+        defaultParams: {
+          primitive: 'line',
+          start_position: [0, 0, 0],
+          end_position: [0, 0, 2],
+          count: 4,
+        },
+      };
+  }
+}
 
 export const PROCEDURAL_NODE_DEFINITIONS: ProceduralNodeDefinition[] = [
   {
@@ -175,6 +617,43 @@ export const PROCEDURAL_NODE_DEFINITIONS: ProceduralNodeDefinition[] = [
     ],
     outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
     defaultParams: { size_x: 4.0, size_y: 4.0, verts_x: 6, verts_y: 6 },
+  },
+  {
+    type: 'primitive_generator',
+    title: 'Primitive Generator',
+    category: 'geometry',
+    description:
+      'Generador universal de primitivas geométricas con controles dinámicos (Cube, UV Sphere, Icosphere, Cylinder, Cone, Torus, Grid, Circle, Line).',
+    inputs: getPrimitiveGeneratorMeta('cube').inputs,
+    outputs: getPrimitiveGeneratorMeta('cube').outputs,
+    defaultParams: {
+      primitive: 'cube',
+      size_x: 2.0,
+      size_y: 2.0,
+      size_z: 2.0,
+      vertices_x: 2,
+      vertices_y: 2,
+      vertices_z: 2,
+      radius: 1.0,
+      segments: 16,
+      rings: 12,
+      subdivisions: 2,
+      depth: 2.0,
+      verts: 16,
+      fill_caps: true,
+      radius_top: 0.0,
+      radius_bottom: 1.0,
+      major_radius: 1.0,
+      minor_radius: 0.35,
+      major_segments: 24,
+      minor_segments: 12,
+      verts_x: 6,
+      verts_y: 6,
+      fill_type: 'ngon',
+      start_position: [0, 0, 0],
+      end_position: [0, 0, 2],
+      count: 4,
+    },
   },
   {
     type: 'transform_geometry',
@@ -346,6 +825,37 @@ export const PROCEDURAL_NODE_DEFINITIONS: ProceduralNodeDefinition[] = [
     defaultParams: { targetObjectId: '', as_instance: false },
   },
   {
+    type: 'separate_xyz',
+    title: 'Separate XYZ',
+    category: 'utilities',
+    description: 'Separa un vector de tres componentes (X, Y, Z) en tres valores numéricos independientes.',
+    inputs: [{ id: 'vector', name: 'Vector', type: 'vector', defaultValue: [0, 0, 0] }],
+    outputs: [
+      { id: 'x', name: 'X', type: 'float' },
+      { id: 'y', name: 'Y', type: 'float' },
+      { id: 'z', name: 'Z', type: 'float' },
+    ],
+    defaultParams: { vector: [0, 0, 0] },
+  },
+  {
+    type: 'math',
+    title: 'Math',
+    category: 'utilities',
+    description:
+      'Ejecuta operaciones matemáticas básicas, trigonométricas (en radianes) y avanzadas con entradas dinámicas.',
+    inputs: getMathOperationMeta('add').inputs,
+    outputs: getMathOperationMeta('add').outputs,
+    defaultParams: {
+      operation: 'add',
+      a: 0,
+      b: 0,
+      min: 0,
+      max: 1,
+      epsilon: 0.001,
+      distance: 0.5,
+    },
+  },
+  {
     type: 'group_output',
     title: 'Group Output',
     category: 'output',
@@ -364,10 +874,122 @@ const DEFINITION_MAP = new Map<ProceduralNodeType, ProceduralNodeDefinition>(
   PROCEDURAL_NODE_DEFINITIONS.map((def) => [def.type, def]),
 );
 
+let customDefinitionLookup: ((type: string) => ProceduralNodeDefinition | null) | null = null;
+let customDefinitionListLookup: (() => ProceduralNodeDefinition[]) | null = null;
+
+export function registerCustomNodeDefinitionLookup(
+  lookup: (type: string) => ProceduralNodeDefinition | null,
+  listLookup?: () => ProceduralNodeDefinition[],
+): void {
+  customDefinitionLookup = lookup;
+  if (listLookup) customDefinitionListLookup = listLookup;
+}
+
+export function getAllProceduralNodeDefinitions(): ProceduralNodeDefinition[] {
+  const customDefs = customDefinitionListLookup ? customDefinitionListLookup() : [];
+  return [...PROCEDURAL_NODE_DEFINITIONS, ...customDefs];
+}
+
+function buildDefinitionFromSnapshot(
+  type: string,
+  snapshot?: CustomNodeDefinitionSnapshot,
+  fallbackTitle?: string,
+): ProceduralNodeDefinition {
+  if (snapshot) {
+    return {
+      type,
+      title: snapshot.name || fallbackTitle || type,
+      category: 'custom',
+      description: snapshot.description || 'Nodo personalizado',
+      inputs: snapshot.inputs ?? [],
+      outputs: snapshot.outputs ?? [],
+      defaultParams: snapshot.defaultParams ?? {},
+    };
+  }
+  return {
+    type,
+    title: fallbackTitle || type.replace(/^custom:/, ''),
+    category: 'custom',
+    description: 'Nodo personalizado no instalado en la biblioteca local.',
+    inputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: {},
+  };
+}
+
 export function getProceduralNodeDefinition(
   type: ProceduralNodeType,
+  fallbackSnapshot?: CustomNodeDefinitionSnapshot,
 ): ProceduralNodeDefinition {
-  return DEFINITION_MAP.get(type) ?? DEFINITION_MAP.get('cube')!;
+  const nativeDef = DEFINITION_MAP.get(type);
+  if (nativeDef) return nativeDef;
+  if (customDefinitionLookup) {
+    const customDef = customDefinitionLookup(type);
+    if (customDef) return customDef;
+  }
+  if (type.startsWith('custom:') || fallbackSnapshot) {
+    return buildDefinitionFromSnapshot(type, fallbackSnapshot);
+  }
+  return DEFINITION_MAP.get('cube')!;
+}
+
+export function resolveDynamicProceduralNodeDefinition(
+  baseDef: ProceduralNodeDefinition,
+  params?: Record<string, unknown>,
+): ProceduralNodeDefinition {
+  if (baseDef.type === 'math') {
+    const meta = getMathOperationMeta(params?.operation);
+    return {
+      ...baseDef,
+      inputs: meta.inputs,
+      outputs: meta.outputs,
+    };
+  }
+  if (baseDef.type === 'primitive_generator') {
+    const meta = getPrimitiveGeneratorMeta(params?.primitive);
+    return {
+      ...baseDef,
+      inputs: meta.inputs,
+      outputs: meta.outputs,
+    };
+  }
+  return baseDef;
+}
+
+export function getProceduralNodeDefinitionForNode(
+  node: ProceduralNodeItem,
+): ProceduralNodeDefinition {
+  const nativeDef = DEFINITION_MAP.get(node.type);
+  if (nativeDef) return resolveDynamicProceduralNodeDefinition(nativeDef, node.params);
+  if (customDefinitionLookup) {
+    const customDef = customDefinitionLookup(node.type);
+    if (customDef) return customDef;
+  }
+  if (node.customDefinition) {
+    return buildDefinitionFromSnapshot(node.type, node.customDefinition, node.title);
+  }
+  if (node.type.startsWith('custom:')) {
+    return {
+      type: node.type,
+      title: node.title || node.type.replace(/^custom:/, ''),
+      category: 'custom',
+      description: 'Nodo personalizado no instalado en la biblioteca local.',
+      inputs: (node.inputs ?? []).map((i) => ({
+        id: i.id,
+        name: i.name,
+        type: i.type,
+        ...(i.value !== undefined ? { defaultValue: i.value } : {}),
+        ...(i.multiInput ? { multiInput: true } : {}),
+      })),
+      outputs: (node.outputs ?? []).map((o) => ({
+        id: o.id,
+        name: o.name,
+        type: o.type,
+      })),
+      defaultParams: node.params ?? {},
+    };
+  }
+  return DEFINITION_MAP.get('cube')!;
 }
 
 export function getProceduralNodeCategoryColor(category: ProceduralNodeCategory): string {
@@ -382,6 +1004,10 @@ export function getProceduralNodeCategoryColor(category: ProceduralNodeCategory)
       return '#a855f7';
     case 'deformation':
       return '#ec4899';
+    case 'utilities':
+      return '#60a5fa';
+    case 'custom':
+      return '#14b8a6';
     case 'output':
       return '#ef4444';
   }
@@ -445,6 +1071,36 @@ export const PROCEDURAL_NUMERIC_PARAM_SPECS: Record<string, ProceduralNumericPar
   'noise_texture.roughness': { min: 0, max: 1, step: 0.05, decimals: 2, clampMin: 0, clampMax: 1 },
   'noise_texture.distortion': { min: 0, max: 5, step: 0.05, decimals: 2, clampMin: 0 },
   'noise_texture.amplitude': { min: 0, max: 3, step: 0.05, decimals: 2, clampMin: 0 },
+  'separate_xyz.vector': { min: -20, max: 20, step: 0.05, decimals: 2 },
+  'math.a': { min: -20, max: 20, step: 0.05, decimals: 3 },
+  'math.b': { min: -20, max: 20, step: 0.05, decimals: 3 },
+  'math.min': { min: -20, max: 20, step: 0.05, decimals: 3 },
+  'math.max': { min: -20, max: 20, step: 0.05, decimals: 3 },
+  'math.epsilon': { min: 0, max: 5, step: 0.01, decimals: 3, clampMin: 0 },
+  'math.distance': { min: 0, max: 5, step: 0.05, decimals: 3, clampMin: 0 },
+  'primitive_generator.size_x': { min: 0.05, max: 12, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'primitive_generator.size_y': { min: 0.05, max: 12, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'primitive_generator.size_z': { min: 0.05, max: 12, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'primitive_generator.vertices_x': { min: 2, max: 16, step: 1, decimals: 0, clampMin: 2, clampMax: 24 },
+  'primitive_generator.vertices_y': { min: 2, max: 16, step: 1, decimals: 0, clampMin: 2, clampMax: 24 },
+  'primitive_generator.vertices_z': { min: 2, max: 16, step: 1, decimals: 0, clampMin: 2, clampMax: 24 },
+  'primitive_generator.radius': { min: 0.05, max: 10, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'primitive_generator.segments': { min: 3, max: 48, step: 1, decimals: 0, clampMin: 3, clampMax: 64 },
+  'primitive_generator.rings': { min: 3, max: 32, step: 1, decimals: 0, clampMin: 3, clampMax: 48 },
+  'primitive_generator.subdivisions': { min: 0, max: 4, step: 1, decimals: 0, clampMin: 0, clampMax: 4 },
+  'primitive_generator.depth': { min: 0.05, max: 15, step: 0.05, decimals: 2, clampMin: 0.01 },
+  'primitive_generator.verts': { min: 3, max: 64, step: 1, decimals: 0, clampMin: 3, clampMax: 96 },
+  'primitive_generator.radius_top': { min: 0, max: 10, step: 0.05, decimals: 2, clampMin: 0 },
+  'primitive_generator.radius_bottom': { min: 0, max: 10, step: 0.05, decimals: 2, clampMin: 0 },
+  'primitive_generator.major_radius': { min: 0.1, max: 10, step: 0.05, decimals: 2, clampMin: 0.05 },
+  'primitive_generator.minor_radius': { min: 0.02, max: 5, step: 0.02, decimals: 2, clampMin: 0.01 },
+  'primitive_generator.major_segments': { min: 3, max: 64, step: 1, decimals: 0, clampMin: 3, clampMax: 96 },
+  'primitive_generator.minor_segments': { min: 3, max: 32, step: 1, decimals: 0, clampMin: 3, clampMax: 48 },
+  'primitive_generator.verts_x': { min: 2, max: 32, step: 1, decimals: 0, clampMin: 2, clampMax: 48 },
+  'primitive_generator.verts_y': { min: 2, max: 32, step: 1, decimals: 0, clampMin: 2, clampMax: 48 },
+  'primitive_generator.start_position': { min: -20, max: 20, step: 0.05, decimals: 2 },
+  'primitive_generator.end_position': { min: -20, max: 20, step: 0.05, decimals: 2 },
+  'primitive_generator.count': { min: 2, max: 128, step: 1, decimals: 0, clampMin: 2, clampMax: 256 },
 };
 
 export function getProceduralNumericParamSpec(
@@ -487,9 +1143,39 @@ export function createProceduralNode(
   type: ProceduralNodeType,
   position: { x: number; y: number } = { x: 160, y: 140 },
   id?: string,
+  fallbackSnapshot?: CustomNodeDefinitionSnapshot,
 ): ProceduralNodeItem {
-  const def = getProceduralNodeDefinition(type);
-  const nodeId = id ?? `node_${type}_${Math.random().toString(36).slice(2, 8)}`;
+  const def = getProceduralNodeDefinition(type, fallbackSnapshot) as ProceduralNodeDefinition & {
+    customPackage?: {
+      id: string;
+      name: string;
+      version: string;
+      category: string;
+      description: string;
+      author: string;
+      icon: CustomNodeDefinitionSnapshot['icon'];
+      params: CustomNodeDefinitionSnapshot['paramSpecs'];
+    };
+  };
+  const safeSlug = String(type).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const nodeId = id ?? `node_${safeSlug}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const snapshot: CustomNodeDefinitionSnapshot | undefined = def.customPackage
+    ? {
+        id: def.customPackage.id,
+        name: def.customPackage.name,
+        version: def.customPackage.version,
+        category: def.customPackage.category,
+        description: def.customPackage.description,
+        author: def.customPackage.author,
+        icon: def.customPackage.icon,
+        inputs: def.inputs,
+        outputs: def.outputs,
+        paramSpecs: def.customPackage.params,
+        defaultParams: def.defaultParams,
+      }
+    : fallbackSnapshot;
+
   return {
     id: nodeId,
     type: def.type,
@@ -517,6 +1203,12 @@ export function createProceduralNode(
       isInput: false,
     })),
     params: JSON.parse(JSON.stringify(def.defaultParams)) as Record<string, unknown>,
+    ...(snapshot
+      ? {
+          customVersion: snapshot.version,
+          customDefinition: JSON.parse(JSON.stringify(snapshot)) as CustomNodeDefinitionSnapshot,
+        }
+      : {}),
   };
 }
 
@@ -532,8 +1224,8 @@ export function connectProceduralNodeSockets(
   const targetNode = graph.nodes.find((n) => n.id === toNodeId);
   if (!sourceNode || !targetNode) return null;
 
-  const sourceDef = getProceduralNodeDefinition(sourceNode.type);
-  const targetDef = getProceduralNodeDefinition(targetNode.type);
+  const sourceDef = getProceduralNodeDefinitionForNode(sourceNode);
+  const targetDef = getProceduralNodeDefinitionForNode(targetNode);
   const sourceSocket = sourceDef.outputs.find((o) => o.id === fromSocketId);
   const targetSocket = targetDef.inputs.find((i) => i.id === toSocketId);
 
@@ -600,10 +1292,10 @@ export function validateProceduralNodeGraph(graph: ProceduralNodeGraph): string[
       errors.push(`La conexión "${link.id}" apunta a un nodo inexistente.`);
       continue;
     }
-    const fromSock = getProceduralNodeDefinition(from.type).outputs.find(
+    const fromSock = getProceduralNodeDefinitionForNode(from).outputs.find(
       (o) => o.id === link.fromSocketId,
     );
-    const toSock = getProceduralNodeDefinition(to.type).inputs.find(
+    const toSock = getProceduralNodeDefinitionForNode(to).inputs.find(
       (i) => i.id === link.toSocketId,
     );
     if (
@@ -662,13 +1354,50 @@ export function normalizeProceduralNodeGraph(raw: unknown): ProceduralNodeGraph 
       typeof item.id !== 'string' ||
       !item.id ||
       seenIds.has(item.id) ||
-      typeof item.type !== 'string' ||
-      !DEFINITION_MAP.has(item.type as ProceduralNodeType)
+      typeof item.type !== 'string'
     ) {
       continue;
     }
+    const isNative = DEFINITION_MAP.has(item.type as ProceduralNodeType);
+    const isCustom = item.type.startsWith('custom:');
+    if (!isNative && !isCustom) {
+      continue;
+    }
+
     const type = item.type as ProceduralNodeType;
-    const def = getProceduralNodeDefinition(type);
+    const rawSnapshot: CustomNodeDefinitionSnapshot | undefined =
+      isCustom && item.customDefinition && typeof item.customDefinition === 'object'
+        ? (item.customDefinition as CustomNodeDefinitionSnapshot)
+        : isCustom
+          ? {
+              id: type.slice('custom:'.length),
+              name: typeof item.title === 'string' ? item.title : type.slice('custom:'.length),
+              version: typeof item.customVersion === 'string' ? item.customVersion : '1.0.0',
+              inputs: Array.isArray(item.inputs)
+                ? item.inputs.map((i) => ({
+                    id: String(i.id),
+                    name: String(i.name ?? i.id),
+                    type: i.type ?? 'float',
+                    ...(i.value !== undefined ? { defaultValue: i.value } : {}),
+                    ...(i.multiInput ? { multiInput: true } : {}),
+                  }))
+                : [],
+              outputs: Array.isArray(item.outputs)
+                ? item.outputs.map((o) => ({
+                    id: String(o.id),
+                    name: String(o.name ?? o.id),
+                    type: o.type ?? 'geometry',
+                  }))
+                : [],
+              paramSpecs: [],
+              defaultParams:
+                item.params && typeof item.params === 'object'
+                  ? (item.params as Record<string, unknown>)
+                  : {},
+            }
+          : undefined;
+
+    const def = getProceduralNodeDefinition(type, rawSnapshot);
     const posX = Number(item.position?.x);
     const posY = Number(item.position?.y);
     const fresh = createProceduralNode(
@@ -678,6 +1407,7 @@ export function normalizeProceduralNodeGraph(raw: unknown): ProceduralNodeGraph 
         y: Number.isFinite(posY) ? posY : 120,
       },
       item.id,
+      rawSnapshot,
     );
 
     const rawParams =
@@ -703,6 +1433,8 @@ export function normalizeProceduralNodeGraph(raw: unknown): ProceduralNodeGraph 
       ];
     }
 
+    const dynamicDef = resolveDynamicProceduralNodeDefinition(def, mergedParams);
+
     const rawInputMap = new Map<string, unknown>();
     if (Array.isArray(item.inputs)) {
       for (const inp of item.inputs) {
@@ -712,16 +1444,34 @@ export function normalizeProceduralNodeGraph(raw: unknown): ProceduralNodeGraph 
       }
     }
 
-    const inputs = fresh.inputs.map((inp) => {
+    const inputs = dynamicDef.inputs.map((inp) => {
       const paramVal = mergedParams[inp.id];
       const sockVal = rawInputMap.get(inp.id);
-      const val = paramVal !== undefined ? paramVal : sockVal !== undefined ? sockVal : inp.value;
+      const val =
+        paramVal !== undefined
+          ? paramVal
+          : sockVal !== undefined
+            ? sockVal
+            : inp.defaultValue;
       if (val !== undefined) mergedParams[inp.id] = val;
       return {
-        ...inp,
-        ...(val !== undefined ? { value: val } : {}),
+        id: inp.id,
+        name: inp.name,
+        type: inp.type,
+        isInput: true,
+        ...(val !== undefined
+          ? { value: Array.isArray(val) ? [...val] : val }
+          : {}),
+        ...(inp.multiInput ? { multiInput: true } : {}),
       };
     });
+
+    const outputs = dynamicDef.outputs.map((outp) => ({
+      id: outp.id,
+      name: outp.name,
+      type: outp.type,
+      isInput: false,
+    }));
 
     nodes.push({
       ...fresh,
@@ -729,6 +1479,7 @@ export function normalizeProceduralNodeGraph(raw: unknown): ProceduralNodeGraph 
       ...(typeof item.label === 'string' && item.label.trim() ? { label: item.label.trim() } : {}),
       ...(item.collapsed ? { collapsed: true } : {}),
       inputs,
+      outputs,
       params: mergedParams,
     });
     seenIds.add(item.id);

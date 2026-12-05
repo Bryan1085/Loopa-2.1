@@ -29,6 +29,7 @@ import {
   ViewportProfile,
   WorkMode,
 } from '../core/project/types';
+import { isManuallyEditableMeshObject } from '../core/project/hierarchy';
 import {
   RadialActionId,
   RadialWorkMode,
@@ -927,9 +928,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 : Boolean(selectedObject)
             }
             canEditSelected={Boolean(
-              selectedObject &&
-                selectedObject.objectType === 'mesh' &&
-                !selectedObject.locked,
+              isManuallyEditableMeshObject(selectedObject, objects) &&
+                !selectedObject?.locked,
             )}
             selectedCount={selectedComponentIds.size}
             selectedVertexCount={editSelectionDetails.vertexCount}
@@ -1007,9 +1007,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             workMode={workMode}
             hasSelectedObject={Boolean(selectedObject)}
             canEditSelected={Boolean(
-              selectedObject &&
-                selectedObject.objectType === 'mesh' &&
-                !selectedObject.locked,
+              isManuallyEditableMeshObject(selectedObject, objects) &&
+                !selectedObject?.locked,
             )}
             hasSelectedComponents={selectedComponentIds.size > 0}
             hasFaces={Boolean(selectedObject && selectedObject.mesh.faces.length > 0)}

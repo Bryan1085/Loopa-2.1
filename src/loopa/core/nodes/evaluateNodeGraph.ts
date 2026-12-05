@@ -13,9 +13,27 @@ import {
   Vec2,
   Vec3,
 } from '../mesh/EditableMesh';
-import { createCylinderMesh, createUVSphereMesh } from '../mesh/primitives';
-import type { MaterialAsset, SceneObjectData } from '../project/types';
+import { createCylinderMesh, createTorusMesh, createUVSphereMesh } from '../mesh/primitives';
 import {
+  buildTransformRefsFromObjects,
+  evaluateObjectModifiers,
+  hasNonMultiresViewportModifiers,
+} from '../modifiers/evaluateModifiers';
+import { resolveEffectiveObjectData } from '../project/hierarchy';
+import type { MaterialAsset, SceneObjectData } from '../project/types';
+import { getCustomNodeByType } from './customNodeRegistry';
+import {
+  computeCustomNodeEvalKey,
+  type CustomNodeRuntimeRequest,
+  getCachedCustomNodeResult,
+  scheduleCustomNodeEvaluations,
+} from './customNodeRuntime';
+import { extractCustomNodeId, isCustomNodeType } from './customNodeTypes';
+import {
+  getMathOperationMeta,
+  MathOperationId,
+  normalizeMathOperationId,
+  normalizePrimitiveGeneratorKind,
   ProceduralNodeGraph,
   ProceduralNodeItem,
   validateProceduralNodeGraph,
@@ -49,6 +67,8 @@ export interface EvaluatedProceduralResult {
   vertexCount: number;
   faceCount: number;
   errors: string[];
+  pendingCustomNodeIds?: string[];
+  pendingCustomRequests?: CustomNodeRuntimeRequest[];
 }
 
 interface FieldEvalContext {
@@ -125,6 +145,119 @@ function toVec3(value: unknown, fallback: Vec3 = [0, 0, 0]): Vec3 {
     return [value, value, value];
   }
   return [fallback[0], fallback[1], fallback[2]];
+}
+
+function sanitizeFinite(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Object.is(n, -0) ? 0 : n;
+}
+
+export function evaluateMathOperationValue(
+  operation: MathOperationId,
+  a: number,
+  b: number,
+  minVal: number,
+  maxVal: number,
+  epsilon: number,
+  distance: number,
+): number | boolean {
+  const sa = sanitizeFinite(a);
+  const sb = sanitizeFinite(b);
+
+  switch (operation) {
+    case 'add':
+      return sanitizeFinite(sa + sb);
+    case 'subtract':
+      return sanitizeFinite(sa - sb);
+    case 'multiply':
+      return sanitizeFinite(sa * sb);
+    case 'divide':
+      return Math.abs(sb) < 1e-12 ? 0 : sanitizeFinite(sa / sb);
+    case 'power': {
+      if (sa < 0 && !Number.isInteger(sb)) return 0;
+      if (sa === 0 && sb < 0) return 0;
+      return sanitizeFinite(Math.pow(sa, sb));
+    }
+    case 'modulo':
+      return Math.abs(sb) < 1e-12 ? 0 : sanitizeFinite(sa % sb);
+    case 'minimum':
+      return Math.min(sa, sb);
+    case 'maximum':
+      return Math.max(sa, sb);
+    case 'sqrt':
+      return sa <= 0 ? 0 : sanitizeFinite(Math.sqrt(sa));
+    case 'abs':
+      return sanitizeFinite(Math.abs(sa));
+    case 'negate':
+      return sanitizeFinite(-sa);
+    case 'round':
+      return sanitizeFinite(Math.round(sa));
+    case 'floor':
+      return sanitizeFinite(Math.floor(sa));
+    case 'ceil':
+      return sanitizeFinite(Math.ceil(sa));
+    case 'fraction':
+      return sanitizeFinite(sa - Math.floor(sa));
+    case 'exp':
+      return sanitizeFinite(Math.exp(Math.max(-700, Math.min(700, sa))));
+    case 'log':
+      return sa <= 0 ? 0 : sanitizeFinite(Math.log(sa));
+    case 'log10':
+      return sa <= 0 ? 0 : sanitizeFinite(Math.log10(sa));
+    case 'sin':
+      return sanitizeFinite(Math.sin(sa));
+    case 'cos':
+      return sanitizeFinite(Math.cos(sa));
+    case 'tan':
+      return Math.abs(Math.cos(sa)) < 1e-10 ? 0 : sanitizeFinite(Math.tan(sa));
+    case 'asin':
+      return sanitizeFinite(Math.asin(Math.max(-1, Math.min(1, sa))));
+    case 'acos':
+      return sanitizeFinite(Math.acos(Math.max(-1, Math.min(1, sa))));
+    case 'atan':
+      return sanitizeFinite(Math.atan(sa));
+    case 'clamp': {
+      const sMin = sanitizeFinite(minVal);
+      const sMax = sanitizeFinite(maxVal);
+      const lo = Math.min(sMin, sMax);
+      const hi = Math.max(sMin, sMax);
+      return sanitizeFinite(Math.min(hi, Math.max(lo, sa)));
+    }
+    case 'snap':
+      return Math.abs(sb) < 1e-12 ? sa : sanitizeFinite(Math.floor(sa / sb) * sb);
+    case 'ping_pong': {
+      const scale = Math.abs(sb);
+      if (scale < 1e-12) return 0;
+      const period = 2 * scale;
+      const t = sa - Math.floor(sa / period) * period;
+      return sanitizeFinite(t > scale ? period - t : t);
+    }
+    case 'wrap': {
+      const sMin = sanitizeFinite(minVal);
+      const sMax = sanitizeFinite(maxVal);
+      const lo = Math.min(sMin, sMax);
+      const hi = Math.max(sMin, sMax);
+      const range = hi - lo;
+      if (range < 1e-12) return lo;
+      return sanitizeFinite(lo + ((((sa - lo) % range) + range) % range));
+    }
+    case 'compare': {
+      const eps = Math.abs(sanitizeFinite(epsilon));
+      return Math.abs(sa - sb) <= eps;
+    }
+    case 'smooth_min': {
+      const d = sanitizeFinite(distance);
+      if (d <= 1e-12) return Math.min(sa, sb);
+      const h = Math.max(d - Math.abs(sa - sb), 0) / d;
+      return sanitizeFinite(Math.min(sa, sb) - h * h * d * 0.25);
+    }
+    case 'smooth_max': {
+      const d = sanitizeFinite(distance);
+      if (d <= 1e-12) return Math.max(sa, sb);
+      const h = Math.max(d - Math.abs(sa - sb), 0) / d;
+      return sanitizeFinite(Math.max(sa, sb) + h * h * d * 0.25);
+    }
+  }
 }
 
 function createSubdividedCubeMesh(
@@ -313,6 +446,230 @@ function createOpenOrClosedCylinderMesh(
   return mesh;
 }
 
+function createIcosphereMesh(radius: number, subdivisions: number): EditableMesh {
+  const safeRadius = Math.max(0.01, Math.abs(radius));
+  const safeSubdiv = Math.max(0, Math.min(4, Math.round(subdivisions)));
+  const t = (1 + Math.sqrt(5)) / 2;
+
+  const verts: Vec3[] = [
+    [-1, t, 0],
+    [1, t, 0],
+    [-1, -t, 0],
+    [1, -t, 0],
+    [0, -1, t],
+    [0, 1, t],
+    [0, -1, -t],
+    [0, 1, -t],
+    [t, 0, -1],
+    [t, 0, 1],
+    [-t, 0, -1],
+    [-t, 0, 1],
+  ].map(([x, y, z]) => {
+    const len = Math.hypot(x, y, z) || 1;
+    return [x / len, y / len, z / len] as Vec3;
+  });
+
+  let faces: Array<[number, number, number]> = [
+    [0, 11, 5],
+    [0, 5, 1],
+    [0, 1, 7],
+    [0, 7, 10],
+    [0, 10, 11],
+    [1, 5, 9],
+    [5, 11, 4],
+    [11, 10, 2],
+    [10, 7, 6],
+    [7, 1, 8],
+    [3, 9, 4],
+    [3, 4, 2],
+    [3, 2, 6],
+    [3, 6, 8],
+    [3, 8, 9],
+    [4, 9, 5],
+    [2, 4, 11],
+    [6, 2, 10],
+    [8, 6, 7],
+    [9, 8, 1],
+  ];
+
+  for (let level = 0; level < safeSubdiv; level++) {
+    const midpointCache = new Map<string, number>();
+    const getMidpoint = (i0: number, i1: number): number => {
+      const lo = Math.min(i0, i1);
+      const hi = Math.max(i0, i1);
+      const key = `${lo}:${hi}`;
+      const existing = midpointCache.get(key);
+      if (existing !== undefined) return existing;
+      const p0 = verts[i0];
+      const p1 = verts[i1];
+      const mx = (p0[0] + p1[0]) * 0.5;
+      const my = (p0[1] + p1[1]) * 0.5;
+      const mz = (p0[2] + p1[2]) * 0.5;
+      const len = Math.hypot(mx, my, mz) || 1;
+      const idx = verts.length;
+      verts.push([mx / len, my / len, mz / len]);
+      midpointCache.set(key, idx);
+      return idx;
+    };
+
+    const nextFaces: Array<[number, number, number]> = [];
+    for (const [a, b, c] of faces) {
+      const ab = getMidpoint(a, b);
+      const bc = getMidpoint(b, c);
+      const ca = getMidpoint(c, a);
+      nextFaces.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+    }
+    faces = nextFaces;
+  }
+
+  const mesh = new EditableMesh();
+  const vertIds = verts.map(([x, y, z]) =>
+    mesh.addVertex(x * safeRadius, y * safeRadius, z * safeRadius).id,
+  );
+  for (const [a, b, c] of faces) {
+    mesh.addFace([vertIds[a], vertIds[b], vertIds[c]]);
+  }
+  mesh.clearCustomNormals();
+  mesh.rebuildIndices();
+  return mesh;
+}
+
+function createConeFrustumMesh(
+  radiusTop: number,
+  radiusBottom: number,
+  depth: number,
+  verts: number,
+  fillCaps: boolean,
+): EditableMesh {
+  let rt = Math.max(0, Math.abs(radiusTop));
+  let rb = Math.max(0, Math.abs(radiusBottom));
+  if (rt < 1e-4 && rb < 1e-4) rb = 0.01;
+  const safeDepth = Math.max(0.01, Math.abs(depth));
+  const safeVerts = Math.max(3, Math.min(96, Math.round(verts)));
+  const halfH = safeDepth / 2;
+
+  const mesh = new EditableMesh();
+  if (rt < 1e-4) {
+    const apex = mesh.addVertex(0, 0, halfH).id;
+    const bottomRing: string[] = [];
+    for (let s = 0; s < safeVerts; s++) {
+      const theta = (s / safeVerts) * Math.PI * 2;
+      bottomRing.push(
+        mesh.addVertex(Math.cos(theta) * rb, Math.sin(theta) * rb, -halfH).id,
+      );
+    }
+    for (let s = 0; s < safeVerts; s++) {
+      const nextS = (s + 1) % safeVerts;
+      mesh.addFace([bottomRing[s], bottomRing[nextS], apex]);
+    }
+    if (fillCaps) {
+      mesh.addFace([...bottomRing].reverse());
+    }
+  } else if (rb < 1e-4) {
+    const bottomApex = mesh.addVertex(0, 0, -halfH).id;
+    const topRing: string[] = [];
+    for (let s = 0; s < safeVerts; s++) {
+      const theta = (s / safeVerts) * Math.PI * 2;
+      topRing.push(
+        mesh.addVertex(Math.cos(theta) * rt, Math.sin(theta) * rt, halfH).id,
+      );
+    }
+    for (let s = 0; s < safeVerts; s++) {
+      const nextS = (s + 1) % safeVerts;
+      mesh.addFace([topRing[s], bottomApex, topRing[nextS]]);
+    }
+    if (fillCaps) {
+      mesh.addFace([...topRing]);
+    }
+  } else {
+    const topRing: string[] = [];
+    const bottomRing: string[] = [];
+    for (let s = 0; s < safeVerts; s++) {
+      const theta = (s / safeVerts) * Math.PI * 2;
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+      topRing.push(mesh.addVertex(cosT * rt, sinT * rt, halfH).id);
+      bottomRing.push(mesh.addVertex(cosT * rb, sinT * rb, -halfH).id);
+    }
+    for (let s = 0; s < safeVerts; s++) {
+      const nextS = (s + 1) % safeVerts;
+      mesh.addFace([topRing[s], bottomRing[s], bottomRing[nextS], topRing[nextS]]);
+    }
+    if (fillCaps) {
+      mesh.addFace([...topRing]);
+      mesh.addFace([...bottomRing].reverse());
+    }
+  }
+
+  mesh.clearCustomNormals();
+  mesh.rebuildIndices();
+  return mesh;
+}
+
+function createProceduralCircleMesh(
+  radius: number,
+  verts: number,
+  fillType: unknown,
+): EditableMesh {
+  const safeRadius = Math.max(0.01, Math.abs(radius));
+  const safeVerts = Math.max(3, Math.min(96, Math.round(verts)));
+  const normalizedFill =
+    fillType === 'none' || fillType === 'triangle_fan' ? fillType : 'ngon';
+
+  const mesh = new EditableMesh();
+  const ring: string[] = [];
+  for (let s = 0; s < safeVerts; s++) {
+    const theta = (s / safeVerts) * Math.PI * 2;
+    const x = Math.cos(theta) * safeRadius;
+    const y = Math.sin(theta) * safeRadius;
+    const v = mesh.addVertex(x, y, 0);
+    v.uv = [x / (safeRadius * 2) + 0.5, y / (safeRadius * 2) + 0.5];
+    ring.push(v.id);
+  }
+
+  if (normalizedFill === 'none') {
+    for (let s = 0; s < safeVerts; s++) {
+      mesh.addEdge(ring[s], ring[(s + 1) % safeVerts]);
+    }
+  } else if (normalizedFill === 'triangle_fan') {
+    const center = mesh.addVertex(0, 0, 0);
+    center.uv = [0.5, 0.5];
+    for (let s = 0; s < safeVerts; s++) {
+      const nextS = (s + 1) % safeVerts;
+      mesh.addFace([center.id, ring[s], ring[nextS]]);
+    }
+  } else {
+    mesh.addFace(ring);
+  }
+
+  mesh.clearCustomNormals();
+  mesh.rebuildIndices();
+  return mesh;
+}
+
+function createProceduralLineMesh(
+  startPos: Vec3,
+  endPos: Vec3,
+  count: number,
+): EditableMesh {
+  const safeCount = Math.max(2, Math.min(256, Math.round(count)));
+  const mesh = new EditableMesh();
+  const vertIds: string[] = [];
+  for (let i = 0; i < safeCount; i++) {
+    const t = i / (safeCount - 1);
+    const x = startPos[0] + (endPos[0] - startPos[0]) * t;
+    const y = startPos[1] + (endPos[1] - startPos[1]) * t;
+    const z = startPos[2] + (endPos[2] - startPos[2]) * t;
+    vertIds.push(mesh.addVertex(x, y, z).id);
+  }
+  for (let i = 0; i < safeCount - 1; i++) {
+    mesh.addEdge(vertIds[i], vertIds[i + 1]);
+  }
+  mesh.clearCustomNormals();
+  mesh.rebuildIndices();
+  return mesh;
+}
+
 function appendMeshInto(
   target: EditableMesh,
   sourceData: SerializedEditableMesh,
@@ -381,10 +738,15 @@ function pointsToMarkerMesh(points: EvaluatedProceduralPoint[]): SerializedEdita
   return combined.toJSON();
 }
 
+export interface EvaluateProceduralOptions {
+  ownerObjectId?: string;
+}
+
 export function evaluateProceduralNodeGraph(
   graph: ProceduralNodeGraph,
   projectMaterials?: MaterialAsset[],
   sceneObjects?: SceneObjectData[],
+  options?: EvaluateProceduralOptions,
 ): EvaluatedProceduralResult {
   if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) {
     return {
@@ -427,6 +789,8 @@ export function evaluateProceduralNodeGraph(
 
   const runtimeErrors: string[] = [...validationErrors];
   const staticCache = new Map<string, unknown>();
+  const pendingCustomNodeIds = new Set<string>();
+  const pendingCustomRequests = new Map<string, CustomNodeRuntimeRequest>();
   let resolvedMaterialId: string | undefined;
   let resolvedInstances: EvaluatedProceduralResult['instances'] | undefined;
 
@@ -497,7 +861,55 @@ export function evaluateProceduralNodeGraph(
 
     let outputValue: unknown = null;
 
-    switch (node.type) {
+    if (isCustomNodeType(node.type)) {
+      const pkg = getCustomNodeByType(node.type);
+      if (!pkg) {
+        const missingId = extractCustomNodeId(node.type) ?? node.type;
+        runtimeErrors.push(
+          `Nodo personalizado "${node.title || missingId}"${
+            node.customVersion ? ` (v${node.customVersion})` : ''
+          } no está instalado en la biblioteca.`,
+        );
+        outputValue = null;
+      } else {
+        const evaluatedInputs: Record<string, unknown> = {};
+        for (const inp of pkg.inputs) {
+          evaluatedInputs[inp.id] = getInput(
+            inp.id,
+            node.params?.[inp.id] ?? inp.defaultValue,
+          );
+        }
+        const resolvedParams: Record<string, unknown> = {};
+        for (const p of pkg.params) {
+          resolvedParams[p.id] =
+            node.params?.[p.id] !== undefined ? node.params[p.id] : p.defaultValue;
+        }
+        const cacheKey = computeCustomNodeEvalKey(
+          pkg,
+          evaluatedInputs,
+          resolvedParams,
+        );
+        const cached = getCachedCustomNodeResult(cacheKey);
+        if (cached) {
+          if (!cached.ok && cached.errors.length > 0) {
+            for (const err of cached.errors) {
+              runtimeErrors.push(`[${pkg.name}] ${err}`);
+            }
+          }
+          outputValue = cached.outputs[socketId] ?? null;
+        } else {
+          pendingCustomNodeIds.add(node.id);
+          pendingCustomRequests.set(cacheKey, {
+            cacheKey,
+            pkg,
+            inputs: evaluatedInputs,
+            params: resolvedParams,
+          });
+          outputValue = null;
+        }
+      }
+    } else {
+      switch (node.type) {
       case 'cube': {
         const sx = toNum(getInput('size_x', 2.0), 2.0);
         const sy = toNum(getInput('size_y', 2.0), 2.0);
@@ -542,6 +954,97 @@ export function evaluateProceduralNodeGraph(
           vertsX,
           vertsY,
         ).toJSON();
+        break;
+      }
+
+      case 'primitive_generator': {
+        const primitive = normalizePrimitiveGeneratorKind(node.params?.primitive);
+        switch (primitive) {
+          case 'cube': {
+            const sx = toNum(getInput('size_x', 2.0), 2.0);
+            const sy = toNum(getInput('size_y', 2.0), 2.0);
+            const sz = toNum(getInput('size_z', 2.0), 2.0);
+            const vx = toNum(getInput('vertices_x', 2), 2);
+            const vy = toNum(getInput('vertices_y', 2), 2);
+            const vz = toNum(getInput('vertices_z', 2), 2);
+            outputValue = createSubdividedCubeMesh(sx, sy, sz, vx, vy, vz).toJSON();
+            break;
+          }
+          case 'uv_sphere': {
+            const radius = Math.max(0.01, Math.abs(toNum(getInput('radius', 1.0), 1.0)));
+            const segments = Math.max(3, Math.min(64, Math.round(toNum(getInput('segments', 16), 16))));
+            const rings = Math.max(3, Math.min(48, Math.round(toNum(getInput('rings', 12), 12))));
+            outputValue = createUVSphereMesh(radius, segments, rings).toJSON();
+            break;
+          }
+          case 'icosphere': {
+            const radius = toNum(getInput('radius', 1.0), 1.0);
+            const subdivisions = toNum(getInput('subdivisions', 2), 2);
+            outputValue = createIcosphereMesh(radius, subdivisions).toJSON();
+            break;
+          }
+          case 'cylinder': {
+            const radius = toNum(getInput('radius', 1.0), 1.0);
+            const depth = toNum(getInput('depth', 2.0), 2.0);
+            const verts = toNum(getInput('verts', 16), 16);
+            const fillCaps = toBool(getInput('fill_caps', true), true);
+            outputValue = createOpenOrClosedCylinderMesh(
+              radius,
+              depth,
+              verts,
+              fillCaps,
+            ).toJSON();
+            break;
+          }
+          case 'cone': {
+            const radiusTop = toNum(getInput('radius_top', 0.0), 0.0);
+            const radiusBottom = toNum(getInput('radius_bottom', 1.0), 1.0);
+            const depth = toNum(getInput('depth', 2.0), 2.0);
+            const verts = toNum(getInput('verts', 16), 16);
+            const fillCaps = toBool(getInput('fill_caps', true), true);
+            outputValue = createConeFrustumMesh(
+              radiusTop,
+              radiusBottom,
+              depth,
+              verts,
+              fillCaps,
+            ).toJSON();
+            break;
+          }
+          case 'torus': {
+            const majorR = Math.max(0.05, Math.abs(toNum(getInput('major_radius', 1.0), 1.0)));
+            const minorR = Math.max(0.01, Math.abs(toNum(getInput('minor_radius', 0.35), 0.35)));
+            const majSeg = Math.max(3, Math.min(96, Math.round(toNum(getInput('major_segments', 24), 24))));
+            const minSeg = Math.max(3, Math.min(48, Math.round(toNum(getInput('minor_segments', 12), 12))));
+            outputValue = createTorusMesh(majorR, minorR, majSeg, minSeg).toJSON();
+            break;
+          }
+          case 'grid': {
+            const sizeX = toNum(getInput('size_x', 4.0), 4.0);
+            const sizeY = toNum(getInput('size_y', 4.0), 4.0);
+            const vertsX = toNum(getInput('verts_x', 6), 6);
+            const vertsY = toNum(getInput('verts_y', 6), 6);
+            outputValue = createSubdividedGridMesh(sizeX, sizeY, vertsX, vertsY).toJSON();
+            break;
+          }
+          case 'circle': {
+            const radius = toNum(getInput('radius', 1.0), 1.0);
+            const verts = toNum(getInput('verts', 24), 24);
+            outputValue = createProceduralCircleMesh(
+              radius,
+              verts,
+              node.params?.fill_type,
+            ).toJSON();
+            break;
+          }
+          case 'line': {
+            const startPos = toVec3(getInput('start_position', [0, 0, 0]), [0, 0, 0]);
+            const endPos = toVec3(getInput('end_position', [0, 0, 2]), [0, 0, 2]);
+            const count = toNum(getInput('count', 4), 4);
+            outputValue = createProceduralLineMesh(startPos, endPos, count).toJSON();
+            break;
+          }
+        }
         break;
       }
 
@@ -802,23 +1305,119 @@ export function evaluateProceduralNodeGraph(
       }
 
       case 'object_info': {
-        const targetId = String(node.params?.targetObjectId ?? '');
-        const targetObj = sceneObjects?.find((o) => o.id === targetId);
-        const fallbackMesh = createSubdividedCubeMesh(2, 2, 2, 2, 2, 2).toJSON();
-        const meshData = targetObj && isSerializedMesh(targetObj.mesh) ? targetObj.mesh : fallbackMesh;
-        const transform = targetObj?.transform ?? { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
+        const targetId = String(node.params?.targetObjectId ?? '').trim();
+        if (options?.ownerObjectId && targetId === options.ownerObjectId) {
+          runtimeErrors.push(
+            'Object Info: un objeto procedural no puede referenciarse a sí mismo.',
+          );
+          if (socketId === 'location' || socketId === 'rotation') {
+            outputValue = [0, 0, 0];
+          } else if (socketId === 'scale') {
+            outputValue = [1, 1, 1];
+          } else {
+            outputValue = null;
+          }
+          break;
+        }
+
+        if (!targetId) {
+          runtimeErrors.push(
+            'Object Info: selecciona un objeto de referencia en la escena.',
+          );
+          if (socketId === 'location' || socketId === 'rotation') {
+            outputValue = [0, 0, 0];
+          } else if (socketId === 'scale') {
+            outputValue = [1, 1, 1];
+          } else {
+            outputValue = null;
+          }
+          break;
+        }
+
+        const rawTargetObj = sceneObjects?.find((o) => o.id === targetId);
+        if (!rawTargetObj) {
+          runtimeErrors.push(
+            'Object Info: el objeto referenciado ya no existe en la escena.',
+          );
+          if (socketId === 'location' || socketId === 'rotation') {
+            outputValue = [0, 0, 0];
+          } else if (socketId === 'scale') {
+            outputValue = [1, 1, 1];
+          } else {
+            outputValue = null;
+          }
+          break;
+        }
+
+        const targetObj = resolveEffectiveObjectData(
+          rawTargetObj,
+          sceneObjects ?? [],
+        );
+        const tr = rawTargetObj.transform ?? {
+          position: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        };
 
         if (socketId === 'location') {
-          outputValue = transform.position;
-        } else if (socketId === 'rotation') {
-          outputValue = transform.rotation;
-        } else if (socketId === 'scale') {
-          outputValue = transform.scale;
-        } else if (socketId === 'original') {
-          outputValue = meshData;
-        } else {
-          outputValue = meshData;
+          outputValue = [...tr.position] as Vec3;
+          break;
         }
+        if (socketId === 'rotation') {
+          outputValue = [
+            tr.rotation[0] * RAD_TO_DEG,
+            tr.rotation[1] * RAD_TO_DEG,
+            tr.rotation[2] * RAD_TO_DEG,
+          ] as Vec3;
+          break;
+        }
+        if (socketId === 'scale') {
+          outputValue = [...tr.scale] as Vec3;
+          break;
+        }
+
+        if (targetObj.objectType !== 'mesh' || !isSerializedMesh(targetObj.mesh)) {
+          runtimeErrors.push(
+            `Object Info: "${targetObj.name}" no contiene geometría de malla.`,
+          );
+          outputValue = null;
+          break;
+        }
+
+        // Always clone source mesh so downstream procedural operations never mutate source
+        const originalClone = EditableMesh.fromJSON(targetObj.mesh).toJSON();
+        if (socketId === 'original') {
+          outputValue = originalClone;
+          break;
+        }
+
+        let evaluatedMesh = originalClone;
+        if (
+          targetObj.modifiers &&
+          targetObj.modifiers.length > 0 &&
+          hasNonMultiresViewportModifiers(targetObj.modifiers)
+        ) {
+          const modRes = evaluateObjectModifiers(
+            originalClone,
+            targetObj.modifiers,
+            {
+              ownerTransform: {
+                id: rawTargetObj.id,
+                position: tr.position,
+                rotation: tr.rotation,
+                scale: tr.scale,
+              },
+              sceneTransformRefs: buildTransformRefsFromObjects(sceneObjects ?? []),
+              sceneObjects: sceneObjects ?? [],
+              multires: targetObj.multires,
+            },
+          );
+          if (isSerializedMesh(modRes.mesh)) {
+            evaluatedMesh = EditableMesh.fromJSON(modRes.mesh).toJSON();
+          }
+        }
+
+        outputValue = evaluatedMesh;
         break;
       }
 
@@ -1139,6 +1738,44 @@ export function evaluateProceduralNodeGraph(
         break;
       }
 
+      case 'separate_xyz': {
+        const vec = toVec3(
+          getInput('vector', node.params?.vector ?? [0, 0, 0], ctx),
+          [0, 0, 0],
+        );
+        if (socketId === 'x') {
+          outputValue = sanitizeFinite(vec[0]);
+        } else if (socketId === 'y') {
+          outputValue = sanitizeFinite(vec[1]);
+        } else {
+          outputValue = sanitizeFinite(vec[2]);
+        }
+        break;
+      }
+
+      case 'math': {
+        const op = normalizeMathOperationId(node.params?.operation);
+        const meta = getMathOperationMeta(op);
+        const defaultA = Number(meta.inputs.find((i) => i.id === 'a')?.defaultValue ?? 0);
+        const defaultB = Number(meta.inputs.find((i) => i.id === 'b')?.defaultValue ?? 0);
+        const aVal = toNum(getInput('a', defaultA, ctx), defaultA);
+        const bVal = toNum(getInput('b', defaultB, ctx), defaultB);
+        const minVal = toNum(getInput('min', 0, ctx), 0);
+        const maxVal = toNum(getInput('max', 1, ctx), 1);
+        const epsVal = toNum(getInput('epsilon', 0.001, ctx), 0.001);
+        const distVal = toNum(getInput('distance', 0.5, ctx), 0.5);
+        outputValue = evaluateMathOperationValue(
+          op,
+          aVal,
+          bVal,
+          minVal,
+          maxVal,
+          epsVal,
+          distVal,
+        );
+        break;
+      }
+
       case 'group_output': {
         const geom = getInput('geometry', null);
         if (isSerializedMesh(geom)) {
@@ -1153,6 +1790,7 @@ export function evaluateProceduralNodeGraph(
 
       default:
         outputValue = null;
+      }
     }
 
     if (!fieldDependent) {
@@ -1163,6 +1801,10 @@ export function evaluateProceduralNodeGraph(
 
   try {
     const outPayload = evaluateNodeOutput(outputNode.id, 'geometry', DEFAULT_FIELD_CTX);
+    const pendingList = Array.from(pendingCustomRequests.values());
+    if (pendingList.length > 0 && typeof Worker !== 'undefined') {
+      scheduleCustomNodeEvaluations(pendingList);
+    }
     const mesh = isSerializedMesh(outPayload) ? outPayload : null;
     if (!mesh) {
       return {
@@ -1175,7 +1817,15 @@ export function evaluateProceduralNodeGraph(
         errors:
           runtimeErrors.length > 0
             ? [...new Set(runtimeErrors)]
-            : ['Conecta una geometría al nodo Group Output para generar la malla 3D.'],
+            : pendingList.length > 0
+              ? []
+              : ['Conecta una geometría al nodo Group Output para generar la malla 3D.'],
+        ...(pendingCustomNodeIds.size > 0
+          ? {
+              pendingCustomNodeIds: Array.from(pendingCustomNodeIds),
+              pendingCustomRequests: pendingList,
+            }
+          : {}),
       };
     }
 
@@ -1187,6 +1837,12 @@ export function evaluateProceduralNodeGraph(
       vertexCount: mesh.vertices.length,
       faceCount: mesh.faces.length,
       errors: [...new Set(runtimeErrors)],
+      ...(pendingCustomNodeIds.size > 0
+        ? {
+            pendingCustomNodeIds: Array.from(pendingCustomNodeIds),
+            pendingCustomRequests: pendingList,
+          }
+        : {}),
     };
   } catch (err) {
     return {

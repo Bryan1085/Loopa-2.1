@@ -27,19 +27,31 @@ import {
   areProceduralSocketTypesCompatible,
   connectProceduralNodeSockets,
   createProceduralNode,
+  getAllProceduralNodeDefinitions,
+  getMathOperationMeta,
   getProceduralNodeCategoryColor,
   getProceduralNodeDefinition,
+  getProceduralNodeDefinitionForNode,
   getProceduralNumericParamSpec,
   getProceduralSocketColor,
+  MATH_OPERATION_GROUPS,
+  normalizeMathOperationId,
+  normalizePrimitiveGeneratorKind,
+  PRIMITIVE_GENERATOR_OPTIONS,
   PROCEDURAL_CATEGORY_LABELS,
-  PROCEDURAL_NODE_DEFINITIONS,
-  PROCEDURAL_NODE_TYPES,
   ProceduralNodeCategory,
   ProceduralNodeGraph,
   ProceduralNodeItem,
   ProceduralNodeType,
   ProceduralSocketType,
+  resolveDynamicProceduralNodeDefinition,
 } from '../core/nodes/nodeGraphTypes';
+import {
+  getCustomNodeByType,
+  subscribeCustomNodeRegistry,
+} from '../core/nodes/customNodeRegistry';
+import { subscribeCustomNodeRuntime } from '../core/nodes/customNodeRuntime';
+import { extractCustomNodeId, isCustomNodeType } from '../core/nodes/customNodeTypes';
 import { evaluateProceduralNodeGraph } from '../core/nodes/evaluateNodeGraph';
 import type {
   MaterialAsset,
@@ -76,6 +88,7 @@ interface NodeEditorCanvasProps {
   onInteractionModeChange?: (mode: NodeEditorInteractionMode) => void;
   onSelectionCountChange?: (count: number) => void;
   toolbarStart?: React.ReactNode;
+  onOpenCustomNodeCreator?: (customNodeId: string) => void;
   onUndo?: () => void;
   onRedo?: () => void;
 }
@@ -90,7 +103,7 @@ function getSocketKey(
 
 function getNodeDisplayTitle(node: ProceduralNodeItem): string {
   const custom = typeof node.label === 'string' ? node.label.trim() : '';
-  return custom || node.title || getProceduralNodeDefinition(node.type).title;
+  return custom || node.title || getProceduralNodeDefinitionForNode(node).title;
 }
 
 interface ParamSliderRowProps {
@@ -287,11 +300,29 @@ export const NodeEditorCanvas = forwardRef<
       onInteractionModeChange,
       onSelectionCountChange,
       toolbarStart,
+      onOpenCustomNodeCreator,
       onUndo,
       onRedo,
     },
     ref,
   ) => {
+    const [customTick, setCustomTick] = useState(0);
+    useEffect(() => {
+      const unsubReg = subscribeCustomNodeRegistry(() =>
+        setCustomTick((t) => t + 1),
+      );
+      const unsubRun = subscribeCustomNodeRuntime(() =>
+        setCustomTick((t) => t + 1),
+      );
+      return () => {
+        unsubReg();
+        unsubRun();
+      };
+    }, []);
+    const allNodeDefinitions = useMemo(
+      () => getAllProceduralNodeDefinitions(),
+      [customTick],
+    );
     const [zoom, setZoom] = useState(0.95);
     const [pan, setPan] = useState({ x: 32, y: 58 });
     const [autoPanSpeed, setAutoPanSpeed] = useState(1);
@@ -509,7 +540,7 @@ export const NodeEditorCanvas = forwardRef<
 
     const evaluation = useMemo(
       () => evaluateProceduralNodeGraph(graph, materials, objects),
-      [graph, materials, objects],
+      [graph, materials, objects, customTick],
     );
 
     useEffect(() => {
@@ -829,16 +860,132 @@ export const NodeEditorCanvas = forwardRef<
     const updateNodeParams = useCallback(
       (nodeId: string, patch: Record<string, unknown>) => {
         const cur = latestGraphRef.current;
+        const removedInputIds = new Set<string>();
+        const removedOutputIds = new Set<string>();
+
+        const nextNodes = cur.nodes.map((node) => {
+          if (node.id !== nodeId) return node;
+          const nextParams: Record<string, unknown> = { ...node.params, ...patch };
+
+          if (node.type === 'math' && patch.operation !== undefined) {
+            const prevMeta = getMathOperationMeta(node.params?.operation);
+            const nextMeta = getMathOperationMeta(patch.operation);
+            const prevDefaultB = prevMeta.inputs.find((i) => i.id === 'b')?.defaultValue;
+            const nextDefaultB = nextMeta.inputs.find((i) => i.id === 'b')?.defaultValue;
+            if (
+              prevDefaultB !== undefined &&
+              nextDefaultB !== undefined &&
+              patch.b === undefined &&
+              node.params?.b === prevDefaultB
+            ) {
+              nextParams.b = nextDefaultB;
+            }
+            for (const inp of nextMeta.inputs) {
+              if (nextParams[inp.id] === undefined && inp.defaultValue !== undefined) {
+                nextParams[inp.id] = inp.defaultValue;
+              }
+            }
+            const nextInIds = new Set(nextMeta.inputs.map((i) => i.id));
+            const nextOutIds = new Set(nextMeta.outputs.map((o) => o.id));
+            node.inputs.forEach((i) => {
+              if (!nextInIds.has(i.id)) removedInputIds.add(i.id);
+            });
+            node.outputs.forEach((o) => {
+              if (!nextOutIds.has(o.id)) removedOutputIds.add(o.id);
+            });
+            const dynamicDef = resolveDynamicProceduralNodeDefinition(
+              getProceduralNodeDefinition(node.type),
+              nextParams,
+            );
+            return {
+              ...node,
+              params: nextParams,
+              inputs: dynamicDef.inputs.map((inp) => ({
+                id: inp.id,
+                name: inp.name,
+                type: inp.type,
+                isInput: true,
+                ...(nextParams[inp.id] !== undefined
+                  ? { value: nextParams[inp.id] }
+                  : inp.defaultValue !== undefined
+                    ? { value: inp.defaultValue }
+                    : {}),
+              })),
+              outputs: dynamicDef.outputs.map((outp) => ({
+                id: outp.id,
+                name: outp.name,
+                type: outp.type,
+                isInput: false,
+              })),
+            };
+          }
+
+          if (node.type === 'primitive_generator' && patch.primitive !== undefined) {
+            const dynamicDef = resolveDynamicProceduralNodeDefinition(
+              getProceduralNodeDefinition(node.type),
+              nextParams,
+            );
+            for (const inp of dynamicDef.inputs) {
+              if (nextParams[inp.id] === undefined && inp.defaultValue !== undefined) {
+                nextParams[inp.id] = Array.isArray(inp.defaultValue)
+                  ? [...inp.defaultValue]
+                  : inp.defaultValue;
+              }
+            }
+            const nextInIds = new Set(dynamicDef.inputs.map((i) => i.id));
+            const nextOutIds = new Set(dynamicDef.outputs.map((o) => o.id));
+            node.inputs.forEach((i) => {
+              if (!nextInIds.has(i.id)) removedInputIds.add(i.id);
+            });
+            node.outputs.forEach((o) => {
+              if (!nextOutIds.has(o.id)) removedOutputIds.add(o.id);
+            });
+            return {
+              ...node,
+              params: nextParams,
+              inputs: dynamicDef.inputs.map((inp) => ({
+                id: inp.id,
+                name: inp.name,
+                type: inp.type,
+                isInput: true,
+                ...(nextParams[inp.id] !== undefined
+                  ? { value: nextParams[inp.id] }
+                  : inp.defaultValue !== undefined
+                    ? {
+                        value: Array.isArray(inp.defaultValue)
+                          ? [...inp.defaultValue]
+                          : inp.defaultValue,
+                      }
+                    : {}),
+              })),
+              outputs: dynamicDef.outputs.map((outp) => ({
+                id: outp.id,
+                name: outp.name,
+                type: outp.type,
+                isInput: false,
+              })),
+            };
+          }
+
+          const nextInputs = node.inputs.map((inp) =>
+            patch[inp.id] !== undefined ? { ...inp, value: patch[inp.id] } : inp,
+          );
+          return { ...node, params: nextParams, inputs: nextInputs };
+        });
+
+        const nextLinks =
+          removedInputIds.size > 0 || removedOutputIds.size > 0
+            ? cur.links.filter(
+                (l) =>
+                  !(l.toNodeId === nodeId && removedInputIds.has(l.toSocketId)) &&
+                  !(l.fromNodeId === nodeId && removedOutputIds.has(l.fromSocketId)),
+              )
+            : cur.links;
+
         onChange({
           ...cur,
-          nodes: cur.nodes.map((node) => {
-            if (node.id !== nodeId) return node;
-            const nextParams = { ...node.params, ...patch };
-            const nextInputs = node.inputs.map((inp) =>
-              patch[inp.id] !== undefined ? { ...inp, value: patch[inp.id] } : inp,
-            );
-            return { ...node, params: nextParams, inputs: nextInputs };
-          }),
+          nodes: nextNodes,
+          links: nextLinks,
         });
       },
       [onChange],
@@ -1204,7 +1351,7 @@ export const NodeEditorCanvas = forwardRef<
 
         for (const node of latestGraphRef.current.nodes) {
           if (node.id === fromNodeId) continue;
-          const def = getProceduralNodeDefinition(node.type);
+          const def = getProceduralNodeDefinitionForNode(node);
           const sockets = targetDir === 'input' ? def.inputs : def.outputs;
           for (const sock of sockets) {
             const compat =
@@ -1262,7 +1409,7 @@ export const NodeEditorCanvas = forwardRef<
       setRenamingNodeId(null);
       if (!target) return;
       const trimmed = renameDraft.trim();
-      const defaultTitle = getProceduralNodeDefinition(target.type).title;
+      const defaultTitle = getProceduralNodeDefinitionForNode(target).title;
       onBeginEdit();
       onChange({
         ...cur,
@@ -1466,7 +1613,7 @@ export const NodeEditorCanvas = forwardRef<
         const curPos = nextPositions[draggedId];
         const draggedNode = latestGraphRef.current.nodes.find((n) => n.id === draggedId);
         if (draggedNode && curPos) {
-          const draggedDef = getProceduralNodeDefinition(draggedNode.type);
+          const draggedDef = getProceduralNodeDefinitionForNode(draggedNode);
           const nodeCenterX = curPos.x + 125;
           const nodeCenterY = curPos.y + 100;
           let bestLinkId: string | null = null;
@@ -1483,8 +1630,8 @@ export const NodeEditorCanvas = forwardRef<
               const fromNode = latestGraphRef.current.nodes.find((n) => n.id === link.fromNodeId);
               const toNode = latestGraphRef.current.nodes.find((n) => n.id === link.toNodeId);
               if (fromNode && toNode) {
-                const fromDef = getProceduralNodeDefinition(fromNode.type);
-                const toDef = getProceduralNodeDefinition(toNode.type);
+                const fromDef = getProceduralNodeDefinitionForNode(fromNode);
+                const toDef = getProceduralNodeDefinitionForNode(toNode);
                 const fromSock = fromDef.outputs.find((o) => o.id === link.fromSocketId);
                 const toSock = toDef.inputs.find((i) => i.id === link.toSocketId);
                 if (fromSock && toSock) {
@@ -1528,9 +1675,9 @@ export const NodeEditorCanvas = forwardRef<
             const fromNode = nextGraph.nodes.find((n) => n.id === targetLink.fromNodeId);
             const toNode = nextGraph.nodes.find((n) => n.id === targetLink.toNodeId);
             if (fromNode && toNode) {
-              const fromDef = getProceduralNodeDefinition(fromNode.type);
-              const toDef = getProceduralNodeDefinition(toNode.type);
-              const draggedDef = getProceduralNodeDefinition(draggedNode.type);
+              const fromDef = getProceduralNodeDefinitionForNode(fromNode);
+              const toDef = getProceduralNodeDefinitionForNode(toNode);
+              const draggedDef = getProceduralNodeDefinitionForNode(draggedNode);
               const fromSock = fromDef.outputs.find((o) => o.id === targetLink.fromSocketId);
               const toSock = toDef.inputs.find((i) => i.id === targetLink.toSocketId);
               if (fromSock && toSock) {
@@ -1619,7 +1766,7 @@ export const NodeEditorCanvas = forwardRef<
       if (effectiveShift) return;
       event.preventDefault();
       event.stopPropagation();
-      const def = getProceduralNodeDefinition(node.type);
+      const def = getProceduralNodeDefinitionForNode(node);
       const sock =
         direction === 'output'
           ? def.outputs.find((o) => o.id === socketId)
@@ -2107,7 +2254,7 @@ export const NodeEditorCanvas = forwardRef<
               const fromNode = latestGraphRef.current.nodes.find(
                 (n) => n.id === activeConnection.fromNodeId,
               );
-              const def = fromNode ? getProceduralNodeDefinition(fromNode.type) : null;
+              const def = fromNode ? getProceduralNodeDefinitionForNode(fromNode) : null;
               const sock =
                 activeConnection.direction === 'output'
                   ? def?.outputs.find((o) => o.id === activeConnection.fromSocketId)
@@ -2124,7 +2271,7 @@ export const NodeEditorCanvas = forwardRef<
             const fromNode = latestGraphRef.current.nodes.find(
               (n) => n.id === activeConnection.fromNodeId,
             );
-            const def = fromNode ? getProceduralNodeDefinition(fromNode.type) : null;
+            const def = fromNode ? getProceduralNodeDefinitionForNode(fromNode) : null;
             const sock =
               activeConnection.direction === 'output'
                 ? def?.outputs.find((o) => o.id === activeConnection.fromSocketId)
@@ -2198,7 +2345,7 @@ export const NodeEditorCanvas = forwardRef<
           );
           const isAnyNodeHit = Boolean(targetEl?.closest('[data-node-card]'));
           if (fromNode && !isAnyNodeHit) {
-            const def = getProceduralNodeDefinition(fromNode.type);
+            const def = getProceduralNodeDefinitionForNode(fromNode);
             const sock =
               activeConnection.direction === 'output'
                 ? def.outputs.find((o) => o.id === activeConnection.fromSocketId)
@@ -2381,7 +2528,7 @@ export const NodeEditorCanvas = forwardRef<
           <option value="">Añadir nodo…</option>
           {(Object.keys(PROCEDURAL_CATEGORY_LABELS) as ProceduralNodeCategory[]).map(
             (cat) => {
-              const defs = PROCEDURAL_NODE_DEFINITIONS.filter(
+              const defs = allNodeDefinitions.filter(
                 (d) => d.category === cat,
               );
               if (defs.length === 0) return null;
@@ -2621,6 +2768,412 @@ export const NodeEditorCanvas = forwardRef<
                 onBeginEdit={onBeginEdit}
                 onChange={(v) => updateNodeParams(node.id, { verts_y: v })}
               />
+            </div>
+          );
+        }
+
+        case 'primitive_generator': {
+          const primitive = normalizePrimitiveGeneratorKind(p.primitive);
+          return (
+            <div className="space-y-1.5">
+              <label className="block space-y-0.5 text-[10px]">
+                <span className="text-[#9aa3b2]">Primitiva</span>
+                <select
+                  aria-label="Tipo de primitiva"
+                  value={primitive}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { primitive: e.target.value });
+                  }}
+                  className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                >
+                  {PRIMITIVE_GENERATOR_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {primitive === 'cube' && (() => {
+                const sx = getProceduralNumericParamSpec('primitive_generator', 'size_x');
+                const sy = getProceduralNumericParamSpec('primitive_generator', 'size_y');
+                const sz = getProceduralNumericParamSpec('primitive_generator', 'size_z');
+                const vx = getProceduralNumericParamSpec('primitive_generator', 'vertices_x');
+                const vy = getProceduralNumericParamSpec('primitive_generator', 'vertices_y');
+                const vz = getProceduralNumericParamSpec('primitive_generator', 'vertices_z');
+                return (
+                  <div className="space-y-1.5">
+                    <ParamSliderRow
+                      label="Size X"
+                      ariaLabel="Primitive Cube Size X"
+                      value={Number(p.size_x ?? 2)}
+                      {...sx}
+                      connected={isConnected('size_x')}
+                      onBeginEdit={onBeginEdit}
+                      onChange={(v) => updateNodeParams(node.id, { size_x: v })}
+                    />
+                    <ParamSliderRow
+                      label="Size Y"
+                      ariaLabel="Primitive Cube Size Y"
+                      value={Number(p.size_y ?? 2)}
+                      {...sy}
+                      connected={isConnected('size_y')}
+                      onBeginEdit={onBeginEdit}
+                      onChange={(v) => updateNodeParams(node.id, { size_y: v })}
+                    />
+                    <ParamSliderRow
+                      label="Size Z"
+                      ariaLabel="Primitive Cube Size Z"
+                      value={Number(p.size_z ?? 2)}
+                      {...sz}
+                      connected={isConnected('size_z')}
+                      onBeginEdit={onBeginEdit}
+                      onChange={(v) => updateNodeParams(node.id, { size_z: v })}
+                    />
+                    <div className="grid grid-cols-3 gap-1 pt-0.5 text-[10px]">
+                      {(
+                        [
+                          ['vertices_x', 'VX', vx],
+                          ['vertices_y', 'VY', vy],
+                          ['vertices_z', 'VZ', vz],
+                        ] as const
+                      ).map(([key, lbl, spec]) => (
+                        <label key={key} className="space-y-0.5">
+                          <span className="block text-[9px] text-[#9aa3b2]">{lbl}</span>
+                          <NumericFieldInput
+                            value={Number(p[key] ?? 2)}
+                            decimals={0}
+                            disabled={isConnected(key)}
+                            ariaLabel={`Primitive Cube ${lbl}`}
+                            onCommit={(val) => {
+                              onBeginEdit();
+                              updateNodeParams(node.id, {
+                                [key]: Math.max(
+                                  spec.clampMin ?? 2,
+                                  Math.min(spec.clampMax ?? 24, Math.round(val)),
+                                ),
+                              });
+                            }}
+                            className="h-5 w-full rounded border border-[#2f3440] bg-[#121418] px-1 text-right text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {primitive === 'uv_sphere' && (
+                <div className="space-y-1.5">
+                  <ParamSliderRow
+                    label="Radio"
+                    ariaLabel="Primitive UV Sphere Radius"
+                    value={Number(p.radius ?? 1)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'radius')}
+                    connected={isConnected('radius')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { radius: v })}
+                  />
+                  <ParamSliderRow
+                    label="Segmentos"
+                    ariaLabel="Primitive UV Sphere Segments"
+                    value={Number(p.segments ?? 16)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'segments')}
+                    connected={isConnected('segments')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { segments: v })}
+                  />
+                  <ParamSliderRow
+                    label="Anillos"
+                    ariaLabel="Primitive UV Sphere Rings"
+                    value={Number(p.rings ?? 12)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'rings')}
+                    connected={isConnected('rings')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { rings: v })}
+                  />
+                </div>
+              )}
+
+              {primitive === 'icosphere' && (
+                <div className="space-y-1.5">
+                  <ParamSliderRow
+                    label="Radio"
+                    ariaLabel="Primitive Icosphere Radius"
+                    value={Number(p.radius ?? 1)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'radius')}
+                    connected={isConnected('radius')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { radius: v })}
+                  />
+                  <ParamSliderRow
+                    label="Subdivisiones"
+                    ariaLabel="Primitive Icosphere Subdivisions"
+                    value={Number(p.subdivisions ?? 2)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'subdivisions')}
+                    connected={isConnected('subdivisions')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { subdivisions: v })}
+                  />
+                </div>
+              )}
+
+              {primitive === 'cylinder' && (
+                <div className="space-y-1.5">
+                  <ParamSliderRow
+                    label="Radio"
+                    ariaLabel="Primitive Cylinder Radius"
+                    value={Number(p.radius ?? 1)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'radius')}
+                    connected={isConnected('radius')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { radius: v })}
+                  />
+                  <ParamSliderRow
+                    label="Altura (Depth)"
+                    ariaLabel="Primitive Cylinder Depth"
+                    value={Number(p.depth ?? 2)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'depth')}
+                    connected={isConnected('depth')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { depth: v })}
+                  />
+                  <ParamSliderRow
+                    label="Vértices"
+                    ariaLabel="Primitive Cylinder Vertices"
+                    value={Number(p.verts ?? 16)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'verts')}
+                    connected={isConnected('verts')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { verts: v })}
+                  />
+                  <label className="flex items-center gap-1.5 pt-0.5 text-[10px] text-[#cbd5e1]">
+                    <input
+                      type="checkbox"
+                      checked={p.fill_caps !== false}
+                      disabled={isConnected('fill_caps')}
+                      onChange={(e) => {
+                        onBeginEdit();
+                        updateNodeParams(node.id, { fill_caps: e.target.checked });
+                      }}
+                      className="accent-[#38bdf8]"
+                    />
+                    Tapas cerradas (Fill Caps)
+                  </label>
+                </div>
+              )}
+
+              {primitive === 'cone' && (
+                <div className="space-y-1.5">
+                  <ParamSliderRow
+                    label="Radio Sup."
+                    ariaLabel="Primitive Cone Radius Top"
+                    value={Number(p.radius_top ?? 0)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'radius_top')}
+                    connected={isConnected('radius_top')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { radius_top: v })}
+                  />
+                  <ParamSliderRow
+                    label="Radio Inf."
+                    ariaLabel="Primitive Cone Radius Bottom"
+                    value={Number(p.radius_bottom ?? 1)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'radius_bottom')}
+                    connected={isConnected('radius_bottom')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { radius_bottom: v })}
+                  />
+                  <ParamSliderRow
+                    label="Altura (Depth)"
+                    ariaLabel="Primitive Cone Depth"
+                    value={Number(p.depth ?? 2)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'depth')}
+                    connected={isConnected('depth')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { depth: v })}
+                  />
+                  <ParamSliderRow
+                    label="Vértices"
+                    ariaLabel="Primitive Cone Vertices"
+                    value={Number(p.verts ?? 16)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'verts')}
+                    connected={isConnected('verts')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { verts: v })}
+                  />
+                  <label className="flex items-center gap-1.5 pt-0.5 text-[10px] text-[#cbd5e1]">
+                    <input
+                      type="checkbox"
+                      checked={p.fill_caps !== false}
+                      disabled={isConnected('fill_caps')}
+                      onChange={(e) => {
+                        onBeginEdit();
+                        updateNodeParams(node.id, { fill_caps: e.target.checked });
+                      }}
+                      className="accent-[#38bdf8]"
+                    />
+                    Tapas cerradas (Fill Caps)
+                  </label>
+                </div>
+              )}
+
+              {primitive === 'torus' && (
+                <div className="space-y-1.5">
+                  <ParamSliderRow
+                    label="Radio Mayor"
+                    ariaLabel="Primitive Torus Major Radius"
+                    value={Number(p.major_radius ?? 1)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'major_radius')}
+                    connected={isConnected('major_radius')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { major_radius: v })}
+                  />
+                  <ParamSliderRow
+                    label="Radio Menor"
+                    ariaLabel="Primitive Torus Minor Radius"
+                    value={Number(p.minor_radius ?? 0.35)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'minor_radius')}
+                    connected={isConnected('minor_radius')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { minor_radius: v })}
+                  />
+                  <ParamSliderRow
+                    label="Seg. Mayores"
+                    ariaLabel="Primitive Torus Major Segments"
+                    value={Number(p.major_segments ?? 24)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'major_segments')}
+                    connected={isConnected('major_segments')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { major_segments: v })}
+                  />
+                  <ParamSliderRow
+                    label="Seg. Menores"
+                    ariaLabel="Primitive Torus Minor Segments"
+                    value={Number(p.minor_segments ?? 12)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'minor_segments')}
+                    connected={isConnected('minor_segments')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { minor_segments: v })}
+                  />
+                </div>
+              )}
+
+              {primitive === 'grid' && (
+                <div className="space-y-1.5">
+                  <ParamSliderRow
+                    label="Size X"
+                    ariaLabel="Primitive Grid Size X"
+                    value={Number(p.size_x ?? 4)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'size_x')}
+                    connected={isConnected('size_x')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { size_x: v })}
+                  />
+                  <ParamSliderRow
+                    label="Size Y"
+                    ariaLabel="Primitive Grid Size Y"
+                    value={Number(p.size_y ?? 4)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'size_y')}
+                    connected={isConnected('size_y')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { size_y: v })}
+                  />
+                  <ParamSliderRow
+                    label="Verts X"
+                    ariaLabel="Primitive Grid Verts X"
+                    value={Number(p.verts_x ?? 6)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'verts_x')}
+                    connected={isConnected('verts_x')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { verts_x: v })}
+                  />
+                  <ParamSliderRow
+                    label="Verts Y"
+                    ariaLabel="Primitive Grid Verts Y"
+                    value={Number(p.verts_y ?? 6)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'verts_y')}
+                    connected={isConnected('verts_y')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { verts_y: v })}
+                  />
+                </div>
+              )}
+
+              {primitive === 'circle' && (
+                <div className="space-y-1.5">
+                  <ParamSliderRow
+                    label="Radio"
+                    ariaLabel="Primitive Circle Radius"
+                    value={Number(p.radius ?? 1)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'radius')}
+                    connected={isConnected('radius')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { radius: v })}
+                  />
+                  <ParamSliderRow
+                    label="Vértices"
+                    ariaLabel="Primitive Circle Vertices"
+                    value={Number(p.verts ?? 24)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'verts')}
+                    connected={isConnected('verts')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { verts: v })}
+                  />
+                  <label className="block space-y-0.5 text-[10px]">
+                    <span className="text-[#9aa3b2]">Relleno (Fill Type)</span>
+                    <select
+                      aria-label="Primitive Circle Fill Type"
+                      value={
+                        p.fill_type === 'none' || p.fill_type === 'triangle_fan'
+                          ? String(p.fill_type)
+                          : 'ngon'
+                      }
+                      onChange={(e) => {
+                        onBeginEdit();
+                        updateNodeParams(node.id, { fill_type: e.target.value });
+                      }}
+                      className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                    >
+                      <option value="ngon">N-Gon (Relleno simple)</option>
+                      <option value="triangle_fan">Triangle Fan</option>
+                      <option value="none">None (Solo contorno)</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {primitive === 'line' && (
+                <div className="space-y-1.5">
+                  <VectorParamRows
+                    label="Inicio (Start)"
+                    nodeType="primitive_generator"
+                    paramKey="start_position"
+                    value={p.start_position ?? [0, 0, 0]}
+                    connected={isConnected('start_position')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { start_position: v })}
+                  />
+                  <VectorParamRows
+                    label="Fin (End)"
+                    nodeType="primitive_generator"
+                    paramKey="end_position"
+                    value={p.end_position ?? [0, 0, 2]}
+                    connected={isConnected('end_position')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { end_position: v })}
+                  />
+                  <ParamSliderRow
+                    label="Puntos (Count)"
+                    ariaLabel="Primitive Line Count"
+                    value={Number(p.count ?? 4)}
+                    {...getProceduralNumericParamSpec('primitive_generator', 'count')}
+                    connected={isConnected('count')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { count: v })}
+                  />
+                </div>
+              )}
             </div>
           );
         }
@@ -3061,6 +3614,75 @@ export const NodeEditorCanvas = forwardRef<
             </p>
           );
 
+        case 'separate_xyz':
+          return (
+            <div className="space-y-1.5">
+              <VectorParamRows
+                label="Vector"
+                nodeType="separate_xyz"
+                paramKey="vector"
+                value={p.vector ?? [0, 0, 0]}
+                connected={isConnected('vector')}
+                onBeginEdit={onBeginEdit}
+                onChange={(v) => updateNodeParams(node.id, { vector: v })}
+              />
+            </div>
+          );
+
+        case 'math': {
+          const op = normalizeMathOperationId(p.operation);
+          const meta = getMathOperationMeta(op);
+          return (
+            <div className="space-y-1.5">
+              <label className="block space-y-0.5 text-[10px]">
+                <span className="text-[#9aa3b2]">Operación</span>
+                <select
+                  aria-label="Operación Math"
+                  value={op}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { operation: e.target.value });
+                  }}
+                  className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                >
+                  {MATH_OPERATION_GROUPS.map((group) => (
+                    <optgroup key={group.label} label={group.label}>
+                      {group.options.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
+              {meta.isTrig && (
+                <div className="rounded border border-[#28313f] bg-[#131720] px-1.5 py-0.5 text-[9px] text-[#7dd3fc]">
+                  Unidades: radianes
+                </div>
+              )}
+              {meta.inputs.map((inp) => {
+                const spec = getProceduralNumericParamSpec('math', inp.id);
+                const val = Number(
+                  p[inp.id] !== undefined ? p[inp.id] : (inp.defaultValue ?? 0),
+                );
+                return (
+                  <ParamSliderRow
+                    key={inp.id}
+                    label={inp.name}
+                    ariaLabel={`Math ${inp.name}`}
+                    value={val}
+                    {...spec}
+                    connected={isConnected(inp.id)}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { [inp.id]: v })}
+                  />
+                );
+              })}
+            </div>
+          );
+        }
+
         case 'group_output':
           return (
             <div className="rounded border border-[#28313f] bg-[#131720] px-2 py-1 text-[9px] text-[#94a3b8]">
@@ -3073,6 +3695,177 @@ export const NodeEditorCanvas = forwardRef<
                 : 'Sin geometría conectada'}
             </div>
           );
+
+        default: {
+          if (!isCustomNodeType(node.type)) return null;
+          const pkg = getCustomNodeByType(node.type);
+          const customId = extractCustomNodeId(node.type) ?? node.type;
+          const paramSpecs =
+            pkg?.params ?? node.customDefinition?.paramSpecs ?? [];
+          const isPending = evaluation.pendingCustomNodeIds?.includes(node.id);
+          return (
+            <div className="space-y-1.5">
+              {!pkg && (
+                <div
+                  data-testid={`missing-custom-node-badge-${node.id}`}
+                  className="rounded border border-[#f87171]/50 bg-[#3a1f24] px-2 py-1 text-[9px] text-[#fecaca]"
+                >
+                  Nodo no instalado en la biblioteca ({customId}
+                  {node.customVersion ? ` v${node.customVersion}` : ''}).
+                </div>
+              )}
+              {isPending && (
+                <div className="text-[9px] text-[#7dd3fc]">
+                  Evaluando en sandbox aislado…
+                </div>
+              )}
+              {paramSpecs.map((spec) => {
+                const rawVal =
+                  p[spec.id] !== undefined ? p[spec.id] : spec.defaultValue;
+                const conn = isConnected(spec.id);
+                if (spec.type === 'float' || spec.type === 'integer') {
+                  const isInt = spec.type === 'integer';
+                  return (
+                    <ParamSliderRow
+                      key={spec.id}
+                      label={spec.name}
+                      ariaLabel={`${getNodeDisplayTitle(node)} ${spec.name}`}
+                      value={Number(rawVal ?? 0)}
+                      min={spec.min ?? (isInt ? 0 : -10)}
+                      max={spec.max ?? (isInt ? 50 : 10)}
+                      step={spec.step ?? (isInt ? 1 : 0.05)}
+                      decimals={spec.decimals ?? (isInt ? 0 : 2)}
+                      clampMin={spec.min}
+                      clampMax={spec.max}
+                      connected={conn}
+                      onBeginEdit={onBeginEdit}
+                      onChange={(v) =>
+                        updateNodeParams(node.id, {
+                          [spec.id]: isInt ? Math.round(v) : v,
+                        })
+                      }
+                    />
+                  );
+                }
+                if (spec.type === 'boolean') {
+                  return (
+                    <label
+                      key={spec.id}
+                      className="flex items-center justify-between text-[10px] text-[#cbd5e1]"
+                    >
+                      <span>{spec.name}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(rawVal)}
+                        disabled={conn}
+                        onChange={(e) => {
+                          onBeginEdit();
+                          updateNodeParams(node.id, {
+                            [spec.id]: e.target.checked,
+                          });
+                        }}
+                      />
+                    </label>
+                  );
+                }
+                if (spec.type === 'vector') {
+                  const vec = Array.isArray(rawVal)
+                    ? [
+                        Number(rawVal[0] ?? 0),
+                        Number(rawVal[1] ?? 0),
+                        Number(rawVal[2] ?? 0),
+                      ]
+                    : [0, 0, 0];
+                  return (
+                    <VectorParamRows
+                      key={spec.id}
+                      label={spec.name}
+                      nodeType={node.type}
+                      paramKey={spec.id}
+                      value={vec}
+                      connected={conn}
+                      onBeginEdit={onBeginEdit}
+                      onChange={(nextVec: [number, number, number]) =>
+                        updateNodeParams(node.id, { [spec.id]: nextVec })
+                      }
+                    />
+                  );
+                }
+                if (spec.type === 'select' && spec.options?.length) {
+                  return (
+                    <label key={spec.id} className="block space-y-0.5 text-[10px]">
+                      <span className="text-[#9aa3b2]">{spec.name}</span>
+                      <select
+                        value={String(rawVal ?? '')}
+                        disabled={conn}
+                        onChange={(e) => {
+                          onBeginEdit();
+                          updateNodeParams(node.id, {
+                            [spec.id]: e.target.value,
+                          });
+                        }}
+                        className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0]"
+                      >
+                        {spec.options.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  );
+                }
+                if (spec.type === 'color') {
+                  return (
+                    <label
+                      key={spec.id}
+                      className="flex items-center justify-between text-[10px] text-[#cbd5e1]"
+                    >
+                      <span>{spec.name}</span>
+                      <input
+                        type="color"
+                        value={typeof rawVal === 'string' && rawVal.startsWith('#') ? rawVal : '#38bdf8'}
+                        disabled={conn}
+                        onChange={(e) => {
+                          onBeginEdit();
+                          updateNodeParams(node.id, { [spec.id]: e.target.value });
+                        }}
+                        className="h-5 w-8 cursor-pointer rounded border border-[#2f3440] bg-transparent"
+                      />
+                    </label>
+                  );
+                }
+                return (
+                  <label key={spec.id} className="block space-y-0.5 text-[10px]">
+                    <span className="text-[#9aa3b2]">{spec.name}</span>
+                    <input
+                      type="text"
+                      value={String(rawVal ?? '')}
+                      disabled={conn}
+                      onChange={(e) => {
+                        onBeginEdit();
+                        updateNodeParams(node.id, { [spec.id]: e.target.value });
+                      }}
+                      className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0]"
+                    />
+                  </label>
+                );
+              })}
+              {pkg && onOpenCustomNodeCreator && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenCustomNodeCreator(pkg.id);
+                  }}
+                  className="mt-1 w-full rounded border border-[#2b3444] bg-[#141820] py-1 text-[9px] font-medium text-[#5eead4] hover:border-[#14b8a6]"
+                >
+                  Editar en Node Creator (v{pkg.version})
+                </button>
+              )}
+            </div>
+          );
+        }
       }
     };
 
@@ -3355,7 +4148,7 @@ export const NodeEditorCanvas = forwardRef<
                 if (!start || !end) return null;
                 const fromNode = graph.nodes.find((n) => n.id === link.fromNodeId);
                 const fromSockDef = fromNode
-                  ? getProceduralNodeDefinition(fromNode.type).outputs.find(
+                  ? getProceduralNodeDefinitionForNode(fromNode).outputs.find(
                       (o) => o.id === link.fromSocketId,
                     )
                   : undefined;
@@ -3525,7 +4318,7 @@ export const NodeEditorCanvas = forwardRef<
 
             {/* Node Cards */}
             {graph.nodes.map((node) => {
-              const definition = getProceduralNodeDefinition(node.type);
+              const definition = getProceduralNodeDefinitionForNode(node);
               const displayTitle = getNodeDisplayTitle(node);
               const position = getNodePosition(node);
               const categoryColor = getProceduralNodeCategoryColor(
@@ -3926,7 +4719,7 @@ export const NodeEditorCanvas = forwardRef<
                   />
                 </div>
                 <div className="max-h-56 space-y-1 overflow-y-auto">
-                  {PROCEDURAL_NODE_TYPES.map(getProceduralNodeDefinition)
+                  {allNodeDefinitions
                     .filter((def) => {
                       if (spawnPopup.socketType && spawnPopup.direction) {
                         const isCompat =

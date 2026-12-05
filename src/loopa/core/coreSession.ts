@@ -24,6 +24,9 @@ class LoopaCoreSessionService implements ILoopaCoreService {
       'mesh:updated',
       'material:updated',
       'transform:changed',
+      'object:mutated',
+      'object:deleted',
+      'procedural:synced',
     ];
     events.forEach((ev) => this.listeners.set(ev, new Set()));
   }
@@ -38,6 +41,14 @@ class LoopaCoreSessionService implements ILoopaCoreService {
       projectId: project.id,
       name: project.name,
     });
+  }
+
+  /**
+   * Silently updates the active project reference held by LOOPA Core without
+   * emitting a `project:loaded` event (used for incremental edits/syncs).
+   */
+  public syncActiveProject(project: ProjectData): void {
+    this.activeProject = project;
   }
 
   public subscribe<K extends keyof CoreEventMap>(
@@ -87,7 +98,16 @@ class LoopaCoreSessionService implements ILoopaCoreService {
     const obj = this.getObjectById(objectId);
     if (!obj || obj.objectType !== 'mesh') return false;
     obj.mesh = mesh;
+    obj.geometryVersion = (obj.geometryVersion ?? 1) + 1;
+    obj.objectVersion = (obj.objectVersion ?? 1) + 1;
     this.emit('mesh:updated', { objectId, mesh });
+    this.emit('object:mutated', {
+      objectId,
+      changeType: 'geometry',
+      geometryVersion: obj.geometryVersion,
+      transformVersion: obj.transformVersion ?? 1,
+      objectVersion: obj.objectVersion,
+    });
     return true;
   }
 }

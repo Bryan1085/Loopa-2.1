@@ -42,6 +42,8 @@ import { EditSelectionMode } from '../core/mesh/operations';
 import {
   DeleteCollectionResolution,
   getCollectionObjectCount,
+  isProceduralObject,
+  PROCEDURAL_PROTECTED_NOTICE,
 } from '../core/project/hierarchy';
 import {
   CollectionData,
@@ -791,6 +793,15 @@ export const LinerPanel: React.FC<LinerPanelProps> = ({
                             Nodos
                           </span>
                         )}
+                        {obj.objectType === 'mesh' &&
+                          obj.geometryOrigin === 'object_info_linked' && (
+                            <span
+                              className="px-1 py-0.2 rounded bg-[#15281c] border border-[#5ecd6e]/40 text-[#86efac] text-[9px] font-semibold shrink-0"
+                              title="Enlazado reactivamente mediante Object Info"
+                            >
+                              Object Info
+                            </span>
+                          )}
                       </div>
                     )}
                   </div>
@@ -1232,6 +1243,11 @@ export const LinerPanel: React.FC<LinerPanelProps> = ({
               )
             ) : (
               <div className="space-y-3">
+                {isProceduralObject(selectedObj, objects) && (
+                  <div className="rounded-lg bg-[#102536]/80 border border-[#38bdf8]/35 px-2.5 py-2 text-[11px] text-[#bae6fd] leading-snug">
+                    {PROCEDURAL_PROTECTED_NOTICE}
+                  </div>
+                )}
                 {selectedObj.objectType === 'reference_image' &&
                   selectedObj.referenceImage && (
                     <div className="space-y-2.5 pb-2.5 border-b border-[#262931]">

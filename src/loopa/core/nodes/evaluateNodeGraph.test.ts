@@ -10,12 +10,15 @@ import {
   createNoiseDeformDemoProceduralGraph,
   createProceduralNode,
   createSecondDemoProceduralGraph,
+  getProceduralNodeDefinitionForNode,
   ProceduralNodeGraph,
   validateProceduralNodeGraph,
 } from './nodeGraphTypes';
-import { evaluateProceduralNodeGraph } from './evaluateNodeGraph';
+import { evaluateMathOperationValue, evaluateProceduralNodeGraph } from './evaluateNodeGraph';
 import { normalizeProjectHierarchy } from '../project/hierarchy';
 import { EditableMesh } from '../mesh/EditableMesh';
+import { createCubeMesh } from '../mesh/primitives';
+import type { SceneObjectData } from '../project/types';
 
 function wire(
   graph: ProceduralNodeGraph,
@@ -331,6 +334,318 @@ describe('LOOPA Nodes procedural engine & graph validation', () => {
     expect(res.vertexCount).toBe(0);
     expect(res.faceCount).toBe(0);
     expect(res.errors.length).toBeGreaterThan(0);
+  });
+
+  it('evaluates Separate XYZ from Object Info location and default vectors into Math and Cube sizes', () => {
+    const refObj: SceneObjectData = {
+      id: 'ref_obj_1',
+      name: 'Reference',
+      objectType: 'mesh',
+      primitiveType: 'cube',
+      collectionId: 'col_1',
+      mesh: createCubeMesh(2).toJSON(),
+      transform: { position: [3, 4, 5], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      visible: true,
+      locked: false,
+      shading: 'flat',
+      modifiers: [],
+    };
+
+    const objInfo = createProceduralNode('object_info', { x: 0, y: 0 }, 'oi1');
+    objInfo.params = { targetObjectId: 'ref_obj_1', as_instance: false };
+    const sep = createProceduralNode('separate_xyz', { x: 200, y: 0 }, 'sep1');
+    const mathNode = createProceduralNode('math', { x: 400, y: 0 }, 'm1');
+    mathNode.params = { operation: 'multiply', a: 0, b: 2 };
+    const prim = createProceduralNode('primitive_generator', { x: 600, y: 0 }, 'p1');
+    prim.params = {
+      primitive: 'cube',
+      size_x: 1,
+      size_y: 1,
+      size_z: 1,
+      vertices_x: 2,
+      vertices_y: 2,
+      vertices_z: 2,
+    };
+    const out = createProceduralNode('group_output', { x: 820, y: 0 }, 'o1');
+
+    let g: ProceduralNodeGraph = { nodes: [objInfo, sep, mathNode, prim, out], links: [] };
+    g = wire(g, 'oi1', 'location', 'sep1', 'vector');
+    g = wire(g, 'sep1', 'x', 'm1', 'a'); // 3 * 2 = 6
+    g = wire(g, 'm1', 'value', 'p1', 'size_x');
+    g = wire(g, 'sep1', 'y', 'p1', 'size_y'); // 4
+    g = wire(g, 'sep1', 'z', 'p1', 'size_z'); // 5
+    g = wire(g, 'p1', 'geometry', 'o1', 'geometry');
+
+    const res = evaluateProceduralNodeGraph(g, [], [refObj]);
+    expect(res.ok).toBe(true);
+    const xs = res.mesh!.vertices.map((v) => v.position[0]);
+    const ys = res.mesh!.vertices.map((v) => v.position[1]);
+    const zs = res.mesh!.vertices.map((v) => v.position[2]);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(6, 4);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(4, 4);
+    expect(Math.max(...zs) - Math.min(...zs)).toBeCloseTo(5, 4);
+
+    // Unconnected Separate XYZ uses its default vector
+    const sepDefault = createProceduralNode('separate_xyz', { x: 0, y: 0 }, 'sepd');
+    sepDefault.params = { vector: [2.5, 1.5, 3.5] };
+    const cube2 = createProceduralNode('cube', { x: 200, y: 0 }, 'c2');
+    const out2 = createProceduralNode('group_output', { x: 400, y: 0 }, 'o2');
+    let gDef: ProceduralNodeGraph = { nodes: [sepDefault, cube2, out2], links: [] };
+    gDef = wire(gDef, 'sepd', 'z', 'c2', 'size_z');
+    gDef = wire(gDef, 'c2', 'geometry', 'o2', 'geometry');
+    const resDef = evaluateProceduralNodeGraph(gDef);
+    expect(resDef.ok).toBe(true);
+    const zs2 = resDef.mesh!.vertices.map((v) => v.position[2]);
+    expect(Math.max(...zs2) - Math.min(...zs2)).toBeCloseTo(3.5, 4);
+  });
+
+  it('evaluates all Math operations safely with dynamic sockets and field propagation', () => {
+    // Dynamic socket definitions
+    const mathAdd = createProceduralNode('math', { x: 0, y: 0 }, 'm_dyn');
+    expect(getProceduralNodeDefinitionForNode(mathAdd).inputs.map((i) => i.id)).toEqual(['a', 'b']);
+
+    mathAdd.params = { operation: 'sqrt', a: 9 };
+    expect(getProceduralNodeDefinitionForNode(mathAdd).inputs.map((i) => i.id)).toEqual(['a']);
+
+    mathAdd.params = { operation: 'clamp', a: 5, min: 0, max: 2 };
+    expect(getProceduralNodeDefinitionForNode(mathAdd).inputs.map((i) => i.id)).toEqual([
+      'a',
+      'min',
+      'max',
+    ]);
+
+    mathAdd.params = { operation: 'compare', a: 1, b: 1.05, epsilon: 0.1 };
+    const cmpDef = getProceduralNodeDefinitionForNode(mathAdd);
+    expect(cmpDef.inputs.map((i) => i.id)).toEqual(['a', 'b', 'epsilon']);
+    expect(cmpDef.outputs[0].type).toBe('boolean');
+
+    // Core arithmetic & advanced math verification
+    expect(evaluateMathOperationValue('add', 2, 3, 0, 1, 0.001, 0.5)).toBe(5);
+    expect(evaluateMathOperationValue('subtract', 7, 4, 0, 1, 0.001, 0.5)).toBe(3);
+    expect(evaluateMathOperationValue('multiply', 3, 4, 0, 1, 0.001, 0.5)).toBe(12);
+    expect(evaluateMathOperationValue('divide', 10, 2, 0, 1, 0.001, 0.5)).toBe(5);
+    expect(evaluateMathOperationValue('divide', 10, 0, 0, 1, 0.001, 0.5)).toBe(0);
+    expect(evaluateMathOperationValue('power', 2, 5, 0, 1, 0.001, 0.5)).toBe(32);
+    expect(evaluateMathOperationValue('modulo', 10, 3, 0, 1, 0.001, 0.5)).toBe(1);
+    expect(evaluateMathOperationValue('modulo', 10, 0, 0, 1, 0.001, 0.5)).toBe(0);
+    expect(evaluateMathOperationValue('minimum', 3, -2, 0, 1, 0.001, 0.5)).toBe(-2);
+    expect(evaluateMathOperationValue('maximum', 3, -2, 0, 1, 0.001, 0.5)).toBe(3);
+    expect(evaluateMathOperationValue('sqrt', 16, 0, 0, 1, 0.001, 0.5)).toBe(4);
+    expect(evaluateMathOperationValue('sqrt', -9, 0, 0, 1, 0.001, 0.5)).toBe(0);
+    expect(evaluateMathOperationValue('abs', -4.5, 0, 0, 1, 0.001, 0.5)).toBe(4.5);
+    expect(evaluateMathOperationValue('negate', 4.5, 0, 0, 1, 0.001, 0.5)).toBe(-4.5);
+    expect(evaluateMathOperationValue('round', 2.6, 0, 0, 1, 0.001, 0.5)).toBe(3);
+    expect(evaluateMathOperationValue('floor', 2.9, 0, 0, 1, 0.001, 0.5)).toBe(2);
+    expect(evaluateMathOperationValue('ceil', 2.1, 0, 0, 1, 0.001, 0.5)).toBe(3);
+    expect(evaluateMathOperationValue('fraction', 2.75, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(0.75, 6);
+    expect(evaluateMathOperationValue('exp', 0, 0, 0, 1, 0.001, 0.5)).toBe(1);
+    expect(evaluateMathOperationValue('log', Math.E, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(1, 6);
+    expect(evaluateMathOperationValue('log', -5, 0, 0, 1, 0.001, 0.5)).toBe(0);
+    expect(evaluateMathOperationValue('log10', 100, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(2, 6);
+    expect(evaluateMathOperationValue('log10', 0, 0, 0, 1, 0.001, 0.5)).toBe(0);
+    expect(evaluateMathOperationValue('sin', Math.PI / 2, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(1, 6);
+    expect(evaluateMathOperationValue('cos', 0, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(1, 6);
+    expect(evaluateMathOperationValue('tan', 0, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(0, 6);
+    expect(evaluateMathOperationValue('asin', 2, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(Math.PI / 2, 6);
+    expect(evaluateMathOperationValue('acos', -2, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(Math.PI, 6);
+    expect(evaluateMathOperationValue('atan', 1, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(Math.PI / 4, 6);
+    expect(evaluateMathOperationValue('clamp', 5, 0, 1, 3, 0.001, 0.5)).toBe(3);
+    expect(evaluateMathOperationValue('snap', 2.7, 0.5, 0, 1, 0.001, 0.5)).toBeCloseTo(2.5, 6);
+    expect(evaluateMathOperationValue('ping_pong', 1.5, 1, 0, 1, 0.001, 0.5)).toBeCloseTo(0.5, 6);
+    expect(evaluateMathOperationValue('wrap', 1.25, 0, 0, 1, 0.001, 0.5)).toBeCloseTo(0.25, 6);
+    expect(evaluateMathOperationValue('compare', 1.0, 1.05, 0, 1, 0.1, 0.5)).toBe(true);
+    expect(evaluateMathOperationValue('compare', 1.0, 1.5, 0, 1, 0.1, 0.5)).toBe(false);
+    expect(Number(evaluateMathOperationValue('smooth_min', 1, 1, 0, 1, 0.001, 0.5))).toBeCloseTo(0.875, 5);
+    expect(Number(evaluateMathOperationValue('smooth_max', 1, 1, 0, 1, 0.001, 0.5))).toBeCloseTo(1.125, 5);
+
+    // Chaining Noise Texture -> Separate XYZ -> Math (Sine) -> Set Position
+    const grid = createProceduralNode('primitive_generator', { x: 0, y: 0 }, 'pg');
+    grid.params = { primitive: 'grid', size_x: 4, size_y: 4, verts_x: 5, verts_y: 5 };
+    const noise = createProceduralNode('noise_texture', { x: 0, y: 150 }, 'nt');
+    const sep = createProceduralNode('separate_xyz', { x: 180, y: 150 }, 'sep');
+    const sinMath = createProceduralNode('math', { x: 360, y: 150 }, 'sinm');
+    sinMath.params = { operation: 'sin', a: 0 };
+    const setPos = createProceduralNode('set_position', { x: 540, y: 0 }, 'sp');
+    const out = createProceduralNode('group_output', { x: 740, y: 0 }, 'out');
+    let fg: ProceduralNodeGraph = {
+      nodes: [grid, noise, sep, sinMath, setPos, out],
+      links: [],
+    };
+    fg = wire(fg, 'pg', 'geometry', 'sp', 'geometry');
+    fg = wire(fg, 'nt', 'vector', 'sep', 'vector');
+    fg = wire(fg, 'sep', 'x', 'sinm', 'a');
+    fg = wire(fg, 'sinm', 'value', 'sp', 'offset');
+    fg = wire(fg, 'sp', 'geometry', 'out', 'geometry');
+    const fres = evaluateProceduralNodeGraph(fg);
+    expect(fres.ok).toBe(true);
+    const zVals = fres.mesh!.vertices.map((v) => v.position[2]);
+    expect(Math.max(...zVals) - Math.min(...zVals)).toBeGreaterThan(0.05);
+  });
+
+  it('generates all 9 primitives in Primitive Generator, chains downstream, and preserves state on save/load', () => {
+    const out = createProceduralNode('group_output', { x: 500, y: 0 }, 'o1');
+
+    const evalPrim = (params: Record<string, unknown>) => {
+      const p = createProceduralNode('primitive_generator', { x: 0, y: 0 }, 'pg');
+      p.params = params;
+      const g = wire({ nodes: [p, out], links: [] }, 'pg', 'geometry', 'o1', 'geometry');
+      const res = evaluateProceduralNodeGraph(g);
+      expect(res.ok).toBe(true);
+      expect(res.mesh).not.toBeNull();
+      return res;
+    };
+
+    // 1. Cube
+    const rCube = evalPrim({
+      primitive: 'cube',
+      size_x: 3,
+      size_y: 2,
+      size_z: 4,
+      vertices_x: 2,
+      vertices_y: 2,
+      vertices_z: 2,
+    });
+    expect(rCube.faceCount).toBe(6);
+
+    // 2. UV Sphere
+    const rSphere = evalPrim({ primitive: 'uv_sphere', radius: 1.5, segments: 12, rings: 8 });
+    expect(rSphere.faceCount).toBeGreaterThan(50);
+
+    // 3. Icosphere (subdivisions 0 -> 12 verts, 20 faces; subdivisions 2 -> 162 verts, 320 faces)
+    const rIco0 = evalPrim({ primitive: 'icosphere', radius: 2.0, subdivisions: 0 });
+    expect(rIco0.vertexCount).toBe(12);
+    expect(rIco0.faceCount).toBe(20);
+    const rIco2 = evalPrim({ primitive: 'icosphere', radius: 2.0, subdivisions: 2 });
+    expect(rIco2.vertexCount).toBe(162);
+    expect(rIco2.faceCount).toBe(320);
+
+    // 4. Cylinder
+    const rCyl = evalPrim({ primitive: 'cylinder', radius: 1, depth: 3, verts: 10, fill_caps: false });
+    expect(rCyl.faceCount).toBe(10);
+
+    // 5. Cone (pointed and frustum)
+    const rConePoint = evalPrim({
+      primitive: 'cone',
+      radius_top: 0,
+      radius_bottom: 1,
+      depth: 2,
+      verts: 8,
+      fill_caps: true,
+    });
+    expect(rConePoint.faceCount).toBe(9); // 8 tris + 1 base cap
+    const rConeFrustum = evalPrim({
+      primitive: 'cone',
+      radius_top: 0.5,
+      radius_bottom: 1,
+      depth: 2,
+      verts: 8,
+      fill_caps: true,
+    });
+    expect(rConeFrustum.faceCount).toBe(10); // 8 quads + 2 caps
+
+    // 6. Torus
+    const rTorus = evalPrim({
+      primitive: 'torus',
+      major_radius: 2,
+      minor_radius: 0.4,
+      major_segments: 16,
+      minor_segments: 8,
+    });
+    expect(rTorus.faceCount).toBe(128);
+
+    // 7. Grid
+    const rGrid = evalPrim({
+      primitive: 'grid',
+      size_x: 5,
+      size_y: 3,
+      verts_x: 4,
+      verts_y: 3,
+    });
+    expect(rGrid.vertexCount).toBe(12);
+    expect(rGrid.faceCount).toBe(6);
+
+    // 8. Circle (none, ngon, triangle_fan)
+    const rCircleNone = evalPrim({ primitive: 'circle', radius: 1, verts: 12, fill_type: 'none' });
+    expect(rCircleNone.faceCount).toBe(0);
+    expect(rCircleNone.mesh!.edges.length).toBe(12);
+    const rCircleNgon = evalPrim({ primitive: 'circle', radius: 1, verts: 12, fill_type: 'ngon' });
+    expect(rCircleNgon.faceCount).toBe(1);
+    const rCircleFan = evalPrim({
+      primitive: 'circle',
+      radius: 1,
+      verts: 12,
+      fill_type: 'triangle_fan',
+    });
+    expect(rCircleFan.faceCount).toBe(12);
+
+    // 9. Line
+    const rLine = evalPrim({
+      primitive: 'line',
+      start_position: [0, 0, 0],
+      end_position: [0, 0, 6],
+      count: 5,
+    });
+    expect(rLine.vertexCount).toBe(5);
+    expect(rLine.faceCount).toBe(0);
+    expect(rLine.mesh!.edges.length).toBe(4);
+
+    // Chaining Primitive Generator (Icosphere) -> Transform Geometry -> Subdivide Mesh -> Group Output
+    // + Save/Load normalization preserving dynamic sockets & params
+    const pgChain = createProceduralNode('primitive_generator', { x: 0, y: 0 }, 'pgc');
+    pgChain.params = { primitive: 'icosphere', radius: 1.2, subdivisions: 1 };
+    const mathChain = createProceduralNode('math', { x: 0, y: 180 }, 'mc');
+    mathChain.params = { operation: 'sqrt', a: 4 };
+    const trChain = createProceduralNode('transform_geometry', { x: 240, y: 0 }, 'trc');
+    const subChain = createProceduralNode('subdivide_mesh', { x: 460, y: 0 }, 'sbc');
+    subChain.params = { level: 1, smoothness: 0.5 };
+    let cg: ProceduralNodeGraph = { nodes: [pgChain, mathChain, trChain, subChain, out], links: [] };
+    cg = wire(cg, 'pgc', 'geometry', 'trc', 'geometry');
+    cg = wire(cg, 'mc', 'value', 'trc', 'scale'); // scale [2, 2, 2]
+    cg = wire(cg, 'trc', 'geometry', 'sbc', 'geometry');
+    cg = wire(cg, 'sbc', 'geometry', 'o1', 'geometry');
+
+    const chainRes = evaluateProceduralNodeGraph(cg);
+    expect(chainRes.ok).toBe(true);
+    expect(chainRes.faceCount).toBe(320); // 80 * 4 subdivided faces
+
+    const normalized = normalizeProjectHierarchy({
+      id: 'proj_new_nodes',
+      name: 'New Nodes Roundtrip',
+      createdAt: 1,
+      updatedAt: 1,
+      activeSceneId: 'scene_1',
+      scenes: [
+        {
+          id: 'scene_1',
+          name: 'Scene',
+          activeCollectionId: 'col_1',
+          collections: [{ id: 'col_1', name: 'Collection', parentId: null, expanded: true }],
+          objects: [
+            {
+              id: 'obj_new_1',
+              name: 'Icosphere Procedural',
+              objectType: 'mesh',
+              primitiveType: 'cube',
+              collectionId: 'col_1',
+              mesh: chainRes.mesh!,
+              transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+              visible: true,
+              locked: false,
+              shading: 'flat',
+              modifiers: [],
+              proceduralNodeGraph: cg,
+            },
+          ],
+        },
+      ],
+    });
+    const savedGraph = normalized.scenes![0].objects[0].proceduralNodeGraph!;
+    const restoredPg = savedGraph.nodes.find((n) => n.id === 'pgc')!;
+    const restoredMath = savedGraph.nodes.find((n) => n.id === 'mc')!;
+    expect(restoredPg.params.primitive).toBe('icosphere');
+    expect(restoredPg.inputs.map((i) => i.id)).toEqual(['radius', 'subdivisions']);
+    expect(restoredMath.params.operation).toBe('sqrt');
+    expect(restoredMath.inputs.map((i) => i.id)).toEqual(['a']);
   });
 });
 

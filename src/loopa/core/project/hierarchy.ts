@@ -8,6 +8,7 @@ import { normalizeMaterialNodeGraph } from '../materials/nodeGraph';
 import { normalizeProceduralNodeGraph } from '../nodes/nodeGraphTypes';
 import {
   CollectionData,
+  GeometryOriginType,
   LightData,
   LightType,
   MaterialAsset,
@@ -24,6 +25,9 @@ import {
   SceneObjectData,
   SerializedMultiresData,
 } from './types';
+
+export const PROCEDURAL_PROTECTED_NOTICE =
+  'Geometría procedural: modifica este objeto desde LOOPA Nodes.';
 
 export function createEmptySerializedMesh(): SerializedEditableMesh {
   return {
@@ -598,6 +602,68 @@ export function isEditableMeshObject(
   return Boolean(obj && obj.objectType === 'mesh');
 }
 
+export function isProceduralObject(
+  obj: SceneObjectData | null | undefined,
+  sceneObjects?: SceneObjectData[],
+): boolean {
+  if (!obj || obj.objectType !== 'mesh') return false;
+  if (obj.proceduralNodeGraph && Array.isArray(obj.proceduralNodeGraph.nodes) && obj.proceduralNodeGraph.nodes.length > 0) {
+    return true;
+  }
+  if (sceneObjects && isObjectInstance(obj)) {
+    const source = resolveInstanceSourceObject(obj, sceneObjects);
+    return Boolean(
+      source.id !== obj.id &&
+        source.proceduralNodeGraph &&
+        Array.isArray(source.proceduralNodeGraph.nodes) &&
+        source.proceduralNodeGraph.nodes.length > 0,
+    );
+  }
+  return false;
+}
+
+export function isManuallyEditableMeshObject(
+  obj: SceneObjectData | null | undefined,
+  sceneObjects?: SceneObjectData[],
+): boolean {
+  return isEditableMeshObject(obj) && !isProceduralObject(obj, sceneObjects);
+}
+
+export function inferGeometryOrigin(obj: SceneObjectData): GeometryOriginType {
+  if (obj.objectType === 'mesh' && obj.proceduralNodeGraph) {
+    const hasLinkedObjectInfo = obj.proceduralNodeGraph.nodes.some(
+      (n) =>
+        n.type === 'object_info' &&
+        typeof n.params?.targetObjectId === 'string' &&
+        n.params.targetObjectId.trim().length > 0,
+    );
+    if (hasLinkedObjectInfo) {
+      return 'object_info_linked';
+    }
+    const usesInstance = obj.proceduralNodeGraph.nodes.some(
+      (n) => n.type === 'instance_on_points',
+    );
+    return usesInstance ? 'procedural_instance' : 'procedural';
+  }
+  return 'original';
+}
+
+export function bumpObjectVersions(
+  obj: SceneObjectData,
+  flags: { geometry?: boolean; transform?: boolean },
+): SceneObjectData {
+  const prevGeo = typeof obj.geometryVersion === 'number' && obj.geometryVersion >= 1 ? obj.geometryVersion : 1;
+  const prevTr = typeof obj.transformVersion === 'number' && obj.transformVersion >= 1 ? obj.transformVersion : 1;
+  const prevObj = typeof obj.objectVersion === 'number' && obj.objectVersion >= 1 ? obj.objectVersion : 1;
+  return {
+    ...obj,
+    geometryVersion: flags.geometry ? prevGeo + 1 : prevGeo,
+    transformVersion: flags.transform ? prevTr + 1 : prevTr,
+    objectVersion: prevObj + 1,
+    geometryOrigin: inferGeometryOrigin(obj),
+  };
+}
+
 export function detectOrientationFromRotation(
   rotation: EulerVec3,
 ): ReferenceImageOrientation {
@@ -1131,6 +1197,23 @@ export function normalizeProjectHierarchy(raw: unknown): ProjectData | null {
                 ? normalizeProceduralNodeGraph(o.proceduralNodeGraph)
                 : null;
 
+            const normalizedOrigin: GeometryOriginType = normalizedNodeGraph
+              ? normalizedNodeGraph.nodes.some(
+                  (n) =>
+                    n.type === 'object_info' &&
+                    typeof n.params?.targetObjectId === 'string' &&
+                    n.params.targetObjectId.trim().length > 0,
+                )
+                ? 'object_info_linked'
+                : normalizedNodeGraph.nodes.some((n) => n.type === 'instance_on_points')
+                  ? 'procedural_instance'
+                  : 'procedural'
+              : o.geometryOrigin === 'procedural' ||
+                  o.geometryOrigin === 'object_info_linked' ||
+                  o.geometryOrigin === 'procedural_instance'
+                ? o.geometryOrigin
+                : 'original';
+
             return {
               ...o,
               transform: migratedTransform,
@@ -1142,6 +1225,19 @@ export function normalizeProjectHierarchy(raw: unknown): ProjectData | null {
               visible: typeof o.visible === 'boolean' ? o.visible : true,
               locked: typeof o.locked === 'boolean' ? o.locked : false,
               modifiers: normalizedModifiers,
+              geometryOrigin: normalizedOrigin,
+              geometryVersion:
+                typeof o.geometryVersion === 'number' && o.geometryVersion >= 1
+                  ? Math.floor(o.geometryVersion)
+                  : 1,
+              transformVersion:
+                typeof o.transformVersion === 'number' && o.transformVersion >= 1
+                  ? Math.floor(o.transformVersion)
+                  : 1,
+              objectVersion:
+                typeof o.objectVersion === 'number' && o.objectVersion >= 1
+                  ? Math.floor(o.objectVersion)
+                  : 1,
               ...(normalizedMultires ? { multires: normalizedMultires } : {}),
               ...(normalizedNodeGraph ? { proceduralNodeGraph: normalizedNodeGraph } : {}),
               ...(migratedRef ? { referenceImage: migratedRef } : {}),

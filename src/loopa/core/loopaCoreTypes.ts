@@ -16,6 +16,18 @@ export interface CoreEventMap {
   'mesh:updated': { objectId: string; mesh: SerializedEditableMesh };
   'material:updated': { materialId: string; material: MaterialAsset };
   'transform:changed': { objectId: string };
+  'object:mutated': {
+    objectId: string;
+    changeType: 'geometry' | 'transform' | 'modifier' | 'meta';
+    geometryVersion: number;
+    transformVersion: number;
+    objectVersion: number;
+  };
+  'object:deleted': { objectId: string };
+  'procedural:synced': {
+    sourceObjectId: string;
+    updatedProceduralIds: string[];
+  };
 }
 
 export type CoreEventListener<K extends keyof CoreEventMap> = (payload: CoreEventMap[K]) => void;

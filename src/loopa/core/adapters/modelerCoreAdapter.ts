@@ -25,6 +25,11 @@ export class ModelerCoreAdapter {
 
   public static syncProject(projectData: ProjectData): void {
     if (!projectData) return;
-    loopaCore.setActiveProject(projectData);
+    const current = loopaCore.getActiveProject();
+    if (current && current.id === projectData.id) {
+      loopaCore.syncActiveProject(projectData);
+    } else {
+      loopaCore.setActiveProject(projectData);
+    }
   }
 }

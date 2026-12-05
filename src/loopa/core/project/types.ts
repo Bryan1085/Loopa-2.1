@@ -225,6 +225,12 @@ export interface SerializedMultiresData {
   deltasByLevel: Record<number, number[]>;
 }
 
+export type GeometryOriginType =
+  | 'original'
+  | 'object_info_linked'
+  | 'procedural'
+  | 'procedural_instance';
+
 export interface SceneObjectData {
   id: string;
   name: string;
@@ -245,6 +251,11 @@ export interface SceneObjectData {
   shading?: ObjectShadingMode;
   modifiers: ModifierSlot[];
   proceduralNodeGraph?: ProceduralNodeGraph;
+  geometryOrigin?: GeometryOriginType;
+  geometryVersion?: number;
+  transformVersion?: number;
+  objectVersion?: number;
+  proceduralErrors?: string[];
   referenceImage?: ReferenceImageData;
   light?: LightData;
 }

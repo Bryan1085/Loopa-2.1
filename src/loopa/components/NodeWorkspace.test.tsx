@@ -277,5 +277,68 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
     expect(extrudeNode.params.axis).toBe("z");
     expect(onPushHistory).toHaveBeenCalled();
   });
+
+  it("adds Separate XYZ, Math, and Primitive Generator with dynamic socket & parameter switching", () => {
+    const initialObj = makeProceduralObject();
+    const onUpdateSpy = vi.fn();
+
+    const StatefulHarness = () => {
+      const [objState, setObjState] = useState(initialObj);
+      return (
+        <NodeWorkspace
+          selectedObject={objState}
+          objects={[objState]}
+          materials={[]}
+          onSelectObject={vi.fn()}
+          onCreateProceduralObject={vi.fn()}
+          onUpdateObjectProceduralGraph={(id, graph, recordHistory) => {
+            onUpdateSpy(id, graph, recordHistory);
+            setObjState((prev) => ({ ...prev, proceduralNodeGraph: graph }));
+          }}
+          onPushNodeHistory={vi.fn()}
+        />
+      );
+    };
+
+    render(<StatefulHarness />);
+
+    const addSelect = screen.getByLabelText("Tipo de nodo procedural para añadir");
+    fireEvent.change(addSelect, { target: { value: "separate_xyz" } });
+    fireEvent.change(addSelect, { target: { value: "math" } });
+    fireEvent.change(addSelect, { target: { value: "primitive_generator" } });
+
+    expect(screen.getAllByText("Separate XYZ").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Math").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Primitive Generator").length).toBeGreaterThan(0);
+
+    // Math starts at Add (A & B sliders visible)
+    expect(screen.getByLabelText("Math A")).toBeVisible();
+    expect(screen.getByLabelText("Math B")).toBeVisible();
+
+    const mathOpSelect = screen.getByLabelText("Operación Math");
+    // Switch to Square Root -> B disappears dynamically
+    fireEvent.change(mathOpSelect, { target: { value: "sqrt" } });
+    expect(screen.queryByLabelText("Math B")).toBeNull();
+
+    // Switch to Sine -> radian hint appears
+    fireEvent.change(mathOpSelect, { target: { value: "sin" } });
+    expect(screen.getByText(/Unidades: radianes/i)).toBeVisible();
+
+    // Switch to Clamp -> Value, Min, Max sliders appear
+    fireEvent.change(mathOpSelect, { target: { value: "clamp" } });
+    expect(screen.getByLabelText("Math Value")).toBeVisible();
+    expect(screen.getByLabelText("Math Min")).toBeVisible();
+    expect(screen.getByLabelText("Math Max")).toBeVisible();
+
+    // Primitive Generator starts at Cube, switches to Icosphere, then Line
+    expect(screen.getByLabelText("Primitive Cube Size X")).toBeVisible();
+    const primSelect = screen.getByLabelText("Tipo de primitiva");
+    fireEvent.change(primSelect, { target: { value: "icosphere" } });
+    expect(screen.queryByLabelText("Primitive Cube Size X")).toBeNull();
+    expect(screen.getByLabelText("Primitive Icosphere Subdivisions")).toBeVisible();
+
+    fireEvent.change(primSelect, { target: { value: "line" } });
+    expect(screen.getByLabelText("Primitive Line Count")).toBeVisible();
+  });
 });
 

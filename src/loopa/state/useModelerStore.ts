@@ -138,6 +138,7 @@ import {
   normalizeProportionalSettings,
 } from '../core/mesh/proportionalEditing';
 import {
+  bumpObjectVersions,
   cloneProjectForDuplicate,
   countMaterialUsageAcrossScenes,
   createLightObject,
@@ -155,9 +156,13 @@ import {
   deleteSceneFromProject,
   detectOrientationFromRotation,
   getActiveScene,
+  inferGeometryOrigin,
   isEditableMeshObject,
+  isManuallyEditableMeshObject,
+  isProceduralObject,
   moveObjectToCollectionInScene,
   normalizeLightData,
+  PROCEDURAL_PROTECTED_NOTICE,
   REFERENCE_ORIENTATION_ROTATIONS,
   renameCollectionInScene,
   renameSceneInProject,
@@ -169,6 +174,7 @@ import {
   updateActiveScene,
   resolveInstanceSourceObject,
 } from '../core/project/hierarchy';
+import { loopaCore } from '../core/coreSession';
 import {
   createDefaultMaterialNodeGraph,
   evaluateMaterialNodeGraph,
@@ -181,6 +187,13 @@ import {
   ProceduralNodeGraph,
 } from '../core/nodes/nodeGraphTypes';
 import { evaluateProceduralNodeGraph } from '../core/nodes/evaluateNodeGraph';
+import { subscribeCustomNodeRuntime } from '../core/nodes/customNodeRuntime';
+import { subscribeCustomNodeRegistry } from '../core/nodes/customNodeRegistry';
+import { isCustomNodeType } from '../core/nodes/customNodeTypes';
+import {
+  applyObjectVersionsAndSyncProcedural,
+  collectAffectedProceduralIds,
+} from '../core/nodes/reactiveObjectInfo';
 import {
   appendTimelapseStep,
   clearTimelapseForProject,
@@ -277,13 +290,21 @@ import {
   ModifierType,
   createDefaultBevelParams,
   createDefaultMirrorParams,
+  createDefaultMultiresParams,
+  createDefaultRemeshParams,
   createDefaultSolidifyParams,
   createDefaultSubdivisionParams,
   normalizeBevelParams,
   normalizeMirrorParams,
+  normalizeMultiresParams,
+  normalizeRemeshParams,
   normalizeSolidifyParams,
   normalizeSubdivisionParams,
 } from '../core/modifiers/types';
+import {
+  createDefaultBooleanParams,
+  normalizeBooleanParams,
+} from '../core/modifiers/booleanModifier';
 
 export function applyComponentSelection(
   prev: ReadonlySet<string>,
@@ -376,10 +397,66 @@ export function useModelerStore() {
 
   const [project, setProject] = useState<ProjectData>(initialProject);
 
+  const lastObjectSnapshotsRef = useRef<
+    Map<string, { objectVersion: number; geometryVersion: number; transformVersion: number }>
+  >(new Map());
+
   useEffect(() => {
     ModelerCoreAdapter.initialize();
     ModelerCoreAdapter.syncProject(project);
     verifyLoopaCoreSession(project);
+
+    const active = getActiveScene(project);
+    const prevMap = lastObjectSnapshotsRef.current;
+    const nextMap = new Map<
+      string,
+      { objectVersion: number; geometryVersion: number; transformVersion: number }
+    >();
+    const changedSources: string[] = [];
+    const syncedProcedural: string[] = [];
+
+    for (const obj of active.objects) {
+      const gv = obj.geometryVersion ?? 1;
+      const tv = obj.transformVersion ?? 1;
+      const ov = obj.objectVersion ?? 1;
+      nextMap.set(obj.id, { objectVersion: ov, geometryVersion: gv, transformVersion: tv });
+      const prev = prevMap.get(obj.id);
+      if (prev && prev.objectVersion !== ov) {
+        const changeType =
+          prev.geometryVersion !== gv
+            ? 'geometry'
+            : prev.transformVersion !== tv
+              ? 'transform'
+              : 'meta';
+        loopaCore.emit('object:mutated', {
+          objectId: obj.id,
+          changeType,
+          geometryVersion: gv,
+          transformVersion: tv,
+          objectVersion: ov,
+        });
+        if (isProceduralObject(obj)) {
+          syncedProcedural.push(obj.id);
+        } else {
+          changedSources.push(obj.id);
+        }
+      }
+    }
+
+    for (const [prevId] of prevMap) {
+      if (!nextMap.has(prevId)) {
+        loopaCore.emit('object:deleted', { objectId: prevId });
+      }
+    }
+
+    if (changedSources.length > 0 && syncedProcedural.length > 0) {
+      loopaCore.emit('procedural:synced', {
+        sourceObjectId: changedSources[0],
+        updatedProceduralIds: syncedProcedural,
+      });
+    }
+
+    lastObjectSnapshotsRef.current = nextMap;
   }, [project]);
   const [savedProjects, setSavedProjects] = useState<ProjectSummary[]>(() =>
     listSavedProjects(),
@@ -1837,6 +1914,10 @@ export function useModelerStore() {
           showToast(`Las referencias de imagen no permiten el ${modeLabel}`);
           return;
         }
+        if (isProceduralObject(selectedObject, activeObjects)) {
+          showToast(PROCEDURAL_PROTECTED_NOTICE);
+          return;
+        }
         if (!isEditableMeshObject(selectedObject)) {
           showToast(`Este tipo de objeto no permite el ${modeLabel}`);
           return;
@@ -1883,6 +1964,7 @@ export function useModelerStore() {
       setWorkMode(nextMode);
     },
     [
+      activeObjects,
       releaseScreenModifiers,
       saveCurrentEditSelection,
       selectedObject,
@@ -1904,16 +1986,22 @@ export function useModelerStore() {
         return true;
       }
       if (app === 'uvs') {
+        if (selectedObject && isProceduralObject(selectedObject, activeObjects)) {
+          showToast(PROCEDURAL_PROTECTED_NOTICE);
+        }
         const target =
           selectedObject &&
-          isEditableMeshObject(selectedObject) &&
+          isManuallyEditableMeshObject(selectedObject, activeObjects) &&
           !selectedObject.locked
             ? selectedObject
             : activeObjects.find(
-                (o) => isEditableMeshObject(o) && !o.locked && o.visible !== false,
+                (o) =>
+                  isManuallyEditableMeshObject(o, activeObjects) &&
+                  !o.locked &&
+                  o.visible !== false,
               ) ??
               activeObjects.find(
-                (o) => isEditableMeshObject(o) && !o.locked,
+                (o) => isManuallyEditableMeshObject(o, activeObjects) && !o.locked,
               );
 
         setOperatorSession(null);
@@ -1950,16 +2038,23 @@ export function useModelerStore() {
         return true;
       }
       if (workMode === 'sculpt') return true;
+      if (selectedObject && isProceduralObject(selectedObject, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return false;
+      }
       if (
         selectedObject &&
-        isEditableMeshObject(selectedObject) &&
+        isManuallyEditableMeshObject(selectedObject, activeObjects) &&
         !selectedObject.locked
       ) {
         toggleWorkMode('sculpt');
         return true;
       }
       const target = activeObjects.find(
-        (o) => isEditableMeshObject(o) && !o.locked && o.visible !== false,
+        (o) =>
+          isManuallyEditableMeshObject(o, activeObjects) &&
+          !o.locked &&
+          o.visible !== false,
       );
       if (!target) {
         showToast('Añade un objeto de malla para esculpir en LOOPA Sculpt');
@@ -2022,28 +2117,40 @@ export function useModelerStore() {
         pushHistory(makeSnapshot());
       }
       markTimelapseOp('object_transform', 'Transformar objeto', recordHistory ? 0 : 220);
+      const hasDeps = collectAffectedProceduralIds([objectId], activeObjects).length > 0;
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) => {
-            if (o.id !== objectId) return o;
-            if (o.objectType === 'reference_image' && o.referenceImage) {
-              return {
-                ...o,
-                transform,
-                referenceImage: {
-                  ...o.referenceImage,
-                  orientation: detectOrientationFromRotation(transform.rotation),
-                },
-              };
-            }
-            return { ...o, transform };
-          }),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) => {
+              if (o.id !== objectId) return o;
+              if (o.objectType === 'reference_image' && o.referenceImage) {
+                return {
+                  ...o,
+                  transform,
+                  referenceImage: {
+                    ...o.referenceImage,
+                    orientation: detectOrientationFromRotation(transform.rotation),
+                  },
+                };
+              }
+              return { ...o, transform };
+            }),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { transform: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
+      if (hasDeps) {
+        setMeshRevision((r) => r + 1);
+      }
       setHasUnsavedChanges(true);
     },
-    [makeSnapshot, markTimelapseOp, pushHistory],
+    [activeObjects, makeSnapshot, markTimelapseOp, projectMaterials, pushHistory],
   );
 
   const commitObjectTransformsFromGizmo = useCallback(
@@ -2066,31 +2173,44 @@ export function useModelerStore() {
       pushHistory(snapshot);
 
       markTimelapseOp('object_transform_gizmo', 'Transformar objeto');
+      const changedIds = Array.from(changesById.keys());
+      const hasDeps = collectAffectedProceduralIds(changedIds, activeObjects).length > 0;
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) => {
-            const change = changesById.get(o.id);
-            if (!change) return o;
-            if (o.objectType === 'reference_image' && o.referenceImage) {
-              return {
-                ...o,
-                transform: change.after,
-                referenceImage: {
-                  ...o.referenceImage,
-                  orientation: detectOrientationFromRotation(
-                    change.after.rotation,
-                  ),
-                },
-              };
-            }
-            return { ...o, transform: change.after };
-          }),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) => {
+              const change = changesById.get(o.id);
+              if (!change) return o;
+              if (o.objectType === 'reference_image' && o.referenceImage) {
+                return {
+                  ...o,
+                  transform: change.after,
+                  referenceImage: {
+                    ...o.referenceImage,
+                    orientation: detectOrientationFromRotation(
+                      change.after.rotation,
+                    ),
+                  },
+                };
+              }
+              return { ...o, transform: change.after };
+            }),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            changedIds,
+            { transform: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
+      if (hasDeps) {
+        setMeshRevision((r) => r + 1);
+      }
       setHasUnsavedChanges(true);
     },
-    [makeSnapshot, markTimelapseOp, pushHistory],
+    [activeObjects, makeSnapshot, markTimelapseOp, projectMaterials, pushHistory],
   );
 
   const commitObjectTransformFromGizmo = useCallback(
@@ -2108,6 +2228,11 @@ export function useModelerStore() {
 
   const commitMeshEditFromGizmo = useCallback(
     (objectId: string, beforeMesh: EditableMesh, afterMesh: EditableMesh) => {
+      const targetObj = activeObjects.find((o) => o.id === objectId);
+      if (targetObj && isProceduralObject(targetObj, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
       const snapshot = makeSnapshot();
       snapshot.scenes = snapshot.scenes.map((s) =>
         s.id === snapshot.activeSceneId
@@ -2122,7 +2247,6 @@ export function useModelerStore() {
       pushHistory(snapshot);
 
       const cleanAfterMesh = afterMesh.clone();
-      const targetObj = activeObjects.find((o) => o.id === objectId);
       if (targetObj?.modifiers && targetObj.modifiers.length > 0) {
         const startPositions = new Map<string, Vec3>();
         const movedIds: string[] = [];
@@ -2157,38 +2281,54 @@ export function useModelerStore() {
 
       markTimelapseOp('mesh_edit_gizmo', 'Editar geometría');
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) => {
-            if (o.id !== objectId) return o;
-            const nextSerialized = cleanAfterMesh.toJSON();
-            let nextMultires = o.multires;
-            if (nextMultires) {
-              if (
-                o.mesh.vertices.length === cleanAfterMesh.vertices.length &&
-                o.mesh.faces.length === cleanAfterMesh.faces.length
-              ) {
-                nextMultires = commitMeshChangesToMultires(
-                  nextMultires,
-                  cleanAfterMesh,
-                  nextMultires.currentLevel,
-                );
-              } else {
-                nextMultires = undefined;
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) => {
+              if (o.id !== objectId) return o;
+              const nextSerialized = cleanAfterMesh.toJSON();
+              let nextMultires = o.multires;
+              if (nextMultires) {
+                if (
+                  o.mesh.vertices.length === cleanAfterMesh.vertices.length &&
+                  o.mesh.faces.length === cleanAfterMesh.faces.length
+                ) {
+                  nextMultires = commitMeshChangesToMultires(
+                    nextMultires,
+                    cleanAfterMesh,
+                    nextMultires.currentLevel,
+                  );
+                } else {
+                  nextMultires = undefined;
+                }
               }
-            }
-            return {
-              ...o,
-              mesh: nextSerialized,
-              multires: nextMultires,
-            };
-          }),
-        })),
+              return {
+                ...o,
+                mesh: nextSerialized,
+                multires: nextMultires,
+              };
+            }),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
       setHasUnsavedChanges(true);
       setMeshRevision((r) => r + 1);
     },
-    [activeObjects, makeSnapshot, markTimelapseOp, pushHistory, sceneTransformRefs],
+    [
+      activeObjects,
+      makeSnapshot,
+      markTimelapseOp,
+      projectMaterials,
+      pushHistory,
+      sceneTransformRefs,
+      showToast,
+    ],
   );
 
   const markSelectedSeams = useCallback(
@@ -2196,6 +2336,10 @@ export function useModelerStore() {
       if (!selectedObjectId) return;
       const targetObj = activeObjects.find((o) => o.id === selectedObjectId);
       if (!targetObj || targetObj.objectType !== 'mesh') return;
+      if (isProceduralObject(targetObj, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
 
       if (selectedComponentIds.size === 0) {
         showToast('Selecciona vértices, aristas o caras en Modo Edición');
@@ -2354,6 +2498,10 @@ export function useModelerStore() {
   const setEditSelectionFromUV = useCallback(
     (mode: EditSelectionMode, ids: Set<string>, silent = false) => {
       if (!selectedObject || selectedObject.objectType !== 'mesh') return;
+      if (isProceduralObject(selectedObject, activeObjects)) {
+        if (!silent) showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
       if (selectedObject.locked) {
         if (!silent) showToast('El objeto está bloqueado');
         return;
@@ -2374,7 +2522,7 @@ export function useModelerStore() {
         );
       }
     },
-    [selectedObject, setEditSelectionMode, setSelectedComponentIds, showToast],
+    [activeObjects, selectedObject, setEditSelectionMode, setSelectedComponentIds, showToast],
   );
 
   const renameObject = useCallback(
@@ -2383,36 +2531,50 @@ export function useModelerStore() {
       if (!trimmed) return;
       pushHistory(makeSnapshot());
       skipNextTimelapseEffectRef.current = true;
-      setProject((p) => ({
-        ...p,
-        scenes: p.scenes.map((scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === objectId ? { ...o, name: trimmed } : o,
-          ),
-        })),
-      }));
+      setProject((p) =>
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === objectId ? { ...o, name: trimmed } : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            {},
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
+      );
       setHasUnsavedChanges(true);
     },
-    [makeSnapshot, pushHistory],
+    [makeSnapshot, projectMaterials, pushHistory],
   );
 
   const toggleObjectVisibility = useCallback(
     (objectId: string) => {
       pushHistory(makeSnapshot());
       markTimelapseOp('toggle_visibility', 'Cambiar visibilidad de objeto');
-      setProject((p) => ({
-        ...p,
-        scenes: p.scenes.map((scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === objectId ? { ...o, visible: !o.visible } : o,
-          ),
-        })),
-      }));
+      setProject((p) =>
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === objectId ? { ...o, visible: !o.visible } : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            {},
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
+      );
       setHasUnsavedChanges(true);
     },
-    [makeSnapshot, markTimelapseOp, pushHistory],
+    [makeSnapshot, markTimelapseOp, projectMaterials, pushHistory],
   );
 
   const toggleObjectLock = useCallback(
@@ -2510,6 +2672,10 @@ export function useModelerStore() {
       showToast('Selecciona un objeto para aplicar transformaciones');
       return;
     }
+    if (isProceduralObject(selectedObject, activeObjects)) {
+      showToast(PROCEDURAL_PROTECTED_NOTICE);
+      return;
+    }
     if (!isEditableMeshObject(selectedObject)) {
       showToast('Este tipo de objeto no permite aplicar transformaciones a la malla');
       return;
@@ -2534,22 +2700,32 @@ export function useModelerStore() {
 
     markTimelapseOp('apply_transform', `Aplicar transformaciones a ${selectedObject.name}`);
     setProject((p) =>
-      updateActiveScene(p, (scene) => ({
-        ...scene,
-        objects: scene.objects.map((o) =>
-          o.id === selectedObject.id
-            ? { ...o, mesh: bakedJson, transform: identityTransform }
-            : o,
-        ),
-      })),
+      updateActiveScene(p, (scene) => {
+        const updatedScene: SceneData = {
+          ...scene,
+          objects: scene.objects.map((o) =>
+            o.id === selectedObject.id
+              ? { ...o, mesh: bakedJson, transform: identityTransform }
+              : o,
+          ),
+        };
+        return applyObjectVersionsAndSyncProcedural(
+          updatedScene,
+          [selectedObject.id],
+          { geometry: true, transform: true },
+          p.materials ?? projectMaterials,
+        ).nextScene;
+      }),
     );
     releaseScreenModifiers();
     setHasUnsavedChanges(true);
     setMeshRevision((r) => r + 1);
     showToast(`Transformaciones aplicadas a "${selectedObject.name}"`);
   }, [
+    activeObjects,
     makeSnapshot,
     markTimelapseOp,
+    projectMaterials,
     pushHistory,
     releaseScreenModifiers,
     selectedObject,
@@ -2559,6 +2735,10 @@ export function useModelerStore() {
   const centerObjectOrigin = useCallback(() => {
     if (!selectedObject) {
       showToast('Selecciona un objeto para centrar su origen');
+      return;
+    }
+    if (isProceduralObject(selectedObject, activeObjects)) {
+      showToast(PROCEDURAL_PROTECTED_NOTICE);
       return;
     }
     if (!isEditableMeshObject(selectedObject)) {
@@ -2601,26 +2781,36 @@ export function useModelerStore() {
 
     markTimelapseOp('center_origin', `Centrar origen de ${selectedObject.name}`);
     setProject((p) =>
-      updateActiveScene(p, (scene) => ({
-        ...scene,
-        objects: scene.objects.map((o) =>
-          o.id === selectedObject.id
-            ? {
-                ...o,
-                mesh: centeredJson,
-                transform: { ...o.transform, position: nextPos },
-              }
-            : o,
-        ),
-      })),
+      updateActiveScene(p, (scene) => {
+        const updatedScene: SceneData = {
+          ...scene,
+          objects: scene.objects.map((o) =>
+            o.id === selectedObject.id
+              ? {
+                  ...o,
+                  mesh: centeredJson,
+                  transform: { ...o.transform, position: nextPos },
+                }
+              : o,
+          ),
+        };
+        return applyObjectVersionsAndSyncProcedural(
+          updatedScene,
+          [selectedObject.id],
+          { geometry: true, transform: true },
+          p.materials ?? projectMaterials,
+        ).nextScene;
+      }),
     );
     releaseScreenModifiers();
     setHasUnsavedChanges(true);
     setMeshRevision((r) => r + 1);
     showToast(`Origen centrado en "${selectedObject.name}"`);
   }, [
+    activeObjects,
     makeSnapshot,
     markTimelapseOp,
+    projectMaterials,
     pushHistory,
     releaseScreenModifiers,
     selectedObject,
@@ -2630,6 +2820,10 @@ export function useModelerStore() {
   const separateSelectedGeometry = useCallback(() => {
     if (!selectedObject || workMode !== 'edit') {
       showToast('Entra en Modo Edición y selecciona geometría para separar');
+      return;
+    }
+    if (isProceduralObject(selectedObject, activeObjects)) {
+      showToast(PROCEDURAL_PROTECTED_NOTICE);
       return;
     }
     if (!isEditableMeshObject(selectedObject)) {
@@ -2680,20 +2874,32 @@ export function useModelerStore() {
       material: { ...selectedObject.material },
       shading: selectedObject.shading ?? 'flat',
       modifiers: [],
+      geometryOrigin: 'original',
+      geometryVersion: 1,
+      transformVersion: 1,
+      objectVersion: 1,
     };
 
     const remainingJson = sepRes.remainingMesh.toJSON();
     markTimelapseOp('separate_geometry', `Separar geometría (${newName})`);
     setProject((p) =>
-      updateActiveScene(p, (scene) => ({
-        ...scene,
-        objects: [
-          ...scene.objects.map((o) =>
-            o.id === selectedObject.id ? { ...o, mesh: remainingJson } : o,
-          ),
-          newObj,
-        ],
-      })),
+      updateActiveScene(p, (scene) => {
+        const updatedScene: SceneData = {
+          ...scene,
+          objects: [
+            ...scene.objects.map((o) =>
+              o.id === selectedObject.id ? { ...o, mesh: remainingJson } : o,
+            ),
+            newObj,
+          ],
+        };
+        return applyObjectVersionsAndSyncProcedural(
+          updatedScene,
+          [selectedObject.id],
+          { geometry: true },
+          p.materials ?? projectMaterials,
+        ).nextScene;
+      }),
     );
     savedEditSelectionsRef.current.delete(selectedObject.id);
     setSelectedComponentIds(new Set());
@@ -2706,6 +2912,7 @@ export function useModelerStore() {
     editSelectionMode,
     makeSnapshot,
     markTimelapseOp,
+    projectMaterials,
     pushHistory,
     releaseScreenModifiers,
     selectedComponentIds,
@@ -2732,9 +2939,15 @@ export function useModelerStore() {
       markTimelapseOp('delete_object', `Eliminar ${target.name}`);
       setProject((p) => ({
         ...p,
-        scenes: p.scenes.map((s) =>
-          s.id === targetScene.id ? { ...s, objects: remaining } : s,
-        ),
+        scenes: p.scenes.map((s) => {
+          if (s.id !== targetScene.id) return s;
+          return applyObjectVersionsAndSyncProcedural(
+            { ...s, objects: remaining },
+            [objectId],
+            { bumpChanged: false },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       }));
       const nextSet = new Set(selectedObjectIds);
       nextSet.delete(objectId);
@@ -2758,7 +2971,9 @@ export function useModelerStore() {
     },
     [
       makeSnapshot,
+      markTimelapseOp,
       project.scenes,
+      projectMaterials,
       pushHistory,
       releaseScreenModifiers,
       selectedObjectId,
@@ -2796,10 +3011,14 @@ export function useModelerStore() {
       `Eliminar ${unlockedIds.size} objetos`,
     );
     setProject((p) =>
-      updateActiveScene(p, (scene) => ({
-        ...scene,
-        objects: remaining,
-      })),
+      updateActiveScene(p, (scene) =>
+        applyObjectVersionsAndSyncProcedural(
+          { ...scene, objects: remaining },
+          Array.from(unlockedIds),
+          { bumpChanged: false },
+          p.materials ?? projectMaterials,
+        ).nextScene,
+      ),
     );
     setSingleSelectedObject(remaining[0]?.id ?? null);
     setWorkMode('object');
@@ -2812,6 +3031,8 @@ export function useModelerStore() {
     activeObjects,
     deleteObject,
     makeSnapshot,
+    markTimelapseOp,
+    projectMaterials,
     pushHistory,
     releaseScreenModifiers,
     selectedObjectId,
@@ -3339,11 +3560,6 @@ export function useModelerStore() {
       if (recordHistory) {
         pushHistory(makeSnapshot());
       }
-      const evaluation = evaluateProceduralNodeGraph(
-        normalizedGraph,
-        projectMaterials,
-        activeScene.objects,
-      );
       markTimelapseOp(
         'procedural_nodes',
         'Editar nodos procedurales',
@@ -3351,9 +3567,6 @@ export function useModelerStore() {
       );
       setProject((p) => {
         const mats = p.materials ?? projectMaterials;
-        const resolvedMat = evaluation.materialId
-          ? mats.find((m) => m.id === evaluation.materialId)
-          : undefined;
         return updateActiveScene(p, (scene) => {
           const targetObj = scene.objects.find((o) => o.id === objectId);
           if (!targetObj) return scene;
@@ -3362,23 +3575,42 @@ export function useModelerStore() {
             scene.objects,
           );
           const ownerId = resolvedOwner.id;
-          return {
+          const evaluation = evaluateProceduralNodeGraph(
+            normalizedGraph,
+            mats,
+            scene.objects,
+            { ownerObjectId: ownerId },
+          );
+          const resolvedMat = evaluation.materialId
+            ? mats.find((m) => m.id === evaluation.materialId)
+            : undefined;
+          const updatedScene: SceneData = {
             ...scene,
             objects: scene.objects.map((o) => {
               if (o.id !== ownerId || o.objectType !== 'mesh') return o;
-              const nextMesh = evaluation.mesh ?? new EditableMesh().toJSON();
+              const isPendingWorker = Boolean(
+                evaluation.pendingCustomNodeIds && evaluation.pendingCustomNodeIds.length > 0,
+              );
+              const nextMesh =
+                evaluation.mesh ??
+                (isPendingWorker && o.mesh ? o.mesh : new EditableMesh().toJSON());
               const prevHadSetMaterialNode = Boolean(
                 o.proceduralNodeGraph?.nodes.some((n) => n.type === 'set_material'),
               );
               const prevHadProcMat =
                 !resolvedMat &&
                 prevHadSetMaterialNode &&
-                Boolean(evaluateProceduralNodeGraph(o.proceduralNodeGraph!, mats, scene.objects).materialId);
+                Boolean(
+                  evaluateProceduralNodeGraph(o.proceduralNodeGraph!, mats, scene.objects, {
+                    ownerObjectId: ownerId,
+                  }).materialId,
+                );
               const fallbackMat = mats[0] ?? projectMaterials[0];
-              return {
+              const nextObj: SceneObjectData = {
                 ...o,
                 proceduralNodeGraph: normalizedGraph,
                 mesh: nextMesh,
+                proceduralErrors: evaluation.errors,
                 ...(resolvedMat
                   ? {
                       materialId: resolvedMat.id,
@@ -3391,8 +3623,18 @@ export function useModelerStore() {
                       }
                     : {}),
               };
+              return {
+                ...nextObj,
+                geometryOrigin: inferGeometryOrigin(nextObj),
+              };
             }),
           };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [ownerId],
+            { geometry: true },
+            mats,
+          ).nextScene;
         });
       });
       setMeshRevision((r) => r + 1);
@@ -3401,9 +3643,85 @@ export function useModelerStore() {
     [makeSnapshot, markTimelapseOp, projectMaterials, pushHistory],
   );
 
+  useEffect(() => {
+    const syncCustomNodeObjects = () => {
+      let changed = false;
+      setProject((p) => {
+        const mats = p.materials ?? projectMaterials;
+        return updateActiveScene(p, (scene) => {
+          const customProcIds = scene.objects
+            .filter(
+              (o) =>
+                o.objectType === 'mesh' &&
+                Boolean(
+                  o.proceduralNodeGraph?.nodes.some((n) => isCustomNodeType(n.type)),
+                ),
+            )
+            .map((o) => o.id);
+          if (customProcIds.length === 0) return scene;
+
+          const idSet = new Set(customProcIds);
+          const evaluatedObjects = scene.objects.map((o) => {
+            if (!idSet.has(o.id) || !o.proceduralNodeGraph) return o;
+            const evaluation = evaluateProceduralNodeGraph(
+              o.proceduralNodeGraph,
+              mats,
+              scene.objects,
+              { ownerObjectId: o.id },
+            );
+            const isPendingWorker = Boolean(
+              evaluation.pendingCustomNodeIds && evaluation.pendingCustomNodeIds.length > 0,
+            );
+            const nextMesh =
+              evaluation.mesh ??
+              (isPendingWorker && o.mesh ? o.mesh : new EditableMesh().toJSON());
+            const prevErrJson = JSON.stringify(o.proceduralErrors ?? []);
+            const nextErrJson = JSON.stringify(evaluation.errors);
+            const sameVerts =
+              o.mesh?.vertices?.length === nextMesh.vertices?.length &&
+              o.mesh?.faces?.length === nextMesh.faces?.length &&
+              JSON.stringify(o.mesh) === JSON.stringify(nextMesh);
+            if (sameVerts && prevErrJson === nextErrJson) {
+              return o;
+            }
+            changed = true;
+            const nextObj: SceneObjectData = {
+              ...o,
+              mesh: nextMesh,
+              proceduralErrors: evaluation.errors,
+            };
+            return {
+              ...nextObj,
+              geometryOrigin: inferGeometryOrigin(nextObj),
+            };
+          });
+
+          if (!changed) return scene;
+          return applyObjectVersionsAndSyncProcedural(
+            { ...scene, objects: evaluatedObjects },
+            customProcIds,
+            { geometry: true },
+            mats,
+          ).nextScene;
+        });
+      });
+      if (changed) {
+        setMeshRevision((r) => r + 1);
+      }
+    };
+
+    const unsubRuntime = subscribeCustomNodeRuntime(syncCustomNodeObjects);
+    const unsubRegistry = subscribeCustomNodeRegistry(syncCustomNodeObjects);
+    return () => {
+      unsubRuntime();
+      unsubRegistry();
+    };
+  }, [projectMaterials]);
+
   const createProceduralObject = useCallback(
     (graph?: ProceduralNodeGraph, customName = 'Geometría Procedural'): string => {
       pushHistory(makeSnapshot());
+      const newObjId = generateId('obj');
       const rawGraph = graph ?? createDefaultProceduralGraph();
       const normalizedGraph =
         normalizeProceduralNodeGraph(rawGraph) ?? createDefaultProceduralGraph();
@@ -3411,6 +3729,7 @@ export function useModelerStore() {
         normalizedGraph,
         projectMaterials,
         activeScene.objects,
+        { ownerObjectId: newObjId },
       );
       const baseName = customName.trim() || 'Geometría Procedural';
       const existingCount = activeObjects.filter((o) =>
@@ -3426,8 +3745,8 @@ export function useModelerStore() {
         evaluation.mesh ?? createPrimitiveMesh('cube').toJSON();
       const resolvedCollectionId = activeScene.activeCollectionId;
 
-      const newObj: SceneObjectData = {
-        id: generateId('obj'),
+      const baseNewObj: SceneObjectData = {
+        id: newObjId,
         name,
         objectType: 'mesh',
         primitiveType: 'custom',
@@ -3441,10 +3760,18 @@ export function useModelerStore() {
         },
         mesh: fallbackMesh,
         proceduralNodeGraph: normalizedGraph,
+        proceduralErrors: evaluation.errors,
+        geometryVersion: 1,
+        transformVersion: 1,
+        objectVersion: 1,
         materialId: defaultMat.id,
         material: toMaterialSlot(defaultMat),
         shading: 'flat',
         modifiers: [],
+      };
+      const newObj: SceneObjectData = {
+        ...baseNewObj,
+        geometryOrigin: inferGeometryOrigin(baseNewObj),
       };
 
       markTimelapseOp('add_procedural_object', `Crear ${name}`);
@@ -4041,43 +4368,54 @@ export function useModelerStore() {
     (objectId: string, nextMesh: EditableMesh) => {
       const target = activeObjects.find((o) => o.id === objectId);
       if (!target || target.objectType !== 'mesh') return;
+      if (isProceduralObject(target, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
       pushHistory(makeSnapshot());
       markTimelapseOp('sculpt_stroke', `Esculpido (${target.name})`);
       const serialized = nextMesh.toJSON();
-      setProject((p) => ({
-        ...p,
-        scenes: p.scenes.map((scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) => {
-            if (o.id !== objectId) return o;
-            let nextMultires = o.multires;
-            if (nextMultires) {
-              if (
-                o.mesh.vertices.length === nextMesh.vertices.length &&
-                o.mesh.faces.length === nextMesh.faces.length
-              ) {
-                nextMultires = commitMeshChangesToMultires(
-                  nextMultires,
-                  nextMesh,
-                  nextMultires.currentLevel,
-                );
-              } else {
-                // Topology modified (e.g., Dyntopo): clear incompatible multires hierarchy cleanly
-                nextMultires = undefined;
+      setProject((p) =>
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) => {
+              if (o.id !== objectId) return o;
+              let nextMultires = o.multires;
+              if (nextMultires) {
+                if (
+                  o.mesh.vertices.length === nextMesh.vertices.length &&
+                  o.mesh.faces.length === nextMesh.faces.length
+                ) {
+                  nextMultires = commitMeshChangesToMultires(
+                    nextMultires,
+                    nextMesh,
+                    nextMultires.currentLevel,
+                  );
+                } else {
+                  // Topology modified (e.g., Dyntopo): clear incompatible multires hierarchy cleanly
+                  nextMultires = undefined;
+                }
               }
-            }
-            return {
-              ...o,
-              mesh: serialized,
-              multires: nextMultires,
-            };
-          }),
-        })),
-      }));
+              return {
+                ...o,
+                mesh: serialized,
+                multires: nextMultires,
+              };
+            }),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
+      );
       setHasUnsavedChanges(true);
       setMeshRevision((r) => r + 1);
     },
-    [activeObjects, makeSnapshot, markTimelapseOp, pushHistory],
+    [activeObjects, makeSnapshot, markTimelapseOp, projectMaterials, pushHistory, showToast],
   );
 
   const addReferenceImage = useCallback(
@@ -4314,6 +4652,10 @@ export function useModelerStore() {
 
   const deleteSelectedEditComponents = useCallback(() => {
     if (!selectedObject || workMode !== 'edit') return;
+    if (isProceduralObject(selectedObject, activeObjects)) {
+      showToast(PROCEDURAL_PROTECTED_NOTICE);
+      return;
+    }
     const sourceObj = resolveInstanceSourceObject(selectedObject, activeObjects);
     if (selectedComponentIds.size === 0) {
       showToast('No hay componentes seleccionados');
@@ -4326,12 +4668,20 @@ export function useModelerStore() {
     const updatedMeshJson = mesh.toJSON();
     markTimelapseOp('delete_components', 'Eliminar componentes de malla');
     setProject((p) =>
-      updateActiveScene(p, (scene) => ({
-        ...scene,
-        objects: scene.objects.map((o) =>
-          o.id === sourceObj.id ? { ...o, mesh: updatedMeshJson } : o,
-        ),
-      })),
+      updateActiveScene(p, (scene) => {
+        const updatedScene: SceneData = {
+          ...scene,
+          objects: scene.objects.map((o) =>
+            o.id === sourceObj.id ? { ...o, mesh: updatedMeshJson } : o,
+          ),
+        };
+        return applyObjectVersionsAndSyncProcedural(
+          updatedScene,
+          [sourceObj.id],
+          { geometry: true },
+          p.materials ?? projectMaterials,
+        ).nextScene;
+      }),
     );
     setSelectedComponentIds(new Set());
     setHasUnsavedChanges(true);
@@ -4340,6 +4690,7 @@ export function useModelerStore() {
     editSelectionMode,
     makeSnapshot,
     markTimelapseOp,
+    projectMaterials,
     pushHistory,
     selectedComponentIds,
     selectedObject,
@@ -5173,6 +5524,10 @@ export function useModelerStore() {
       ) {
         return;
       }
+      if (isProceduralObject(selectedObject, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
       const mesh = EditableMesh.fromJSON(selectedObject.mesh);
       const vertIds = mesh.getVertexIdsFromSelection(
         editSelectionMode,
@@ -5238,20 +5593,31 @@ export function useModelerStore() {
       const updated = mesh.toJSON();
       markTimelapseOp('edit_vertices', 'Mover selección en edición', 200);
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === selectedObject.id ? { ...o, mesh: updated } : o,
-          ),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === selectedObject.id ? { ...o, mesh: updated } : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [selectedObject.id],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
       setHasUnsavedChanges(true);
       setMeshRevision((r) => r + 1);
     },
     [
+      activeObjects,
       editSelectionMode,
       makeSnapshot,
+      markTimelapseOp,
       operatorSession,
+      projectMaterials,
       pushHistory,
       sceneTransformRefs,
       selectedComponentIds,
@@ -5260,6 +5626,7 @@ export function useModelerStore() {
       settings.proportionalEditing.enabled,
       settings.proportionalEditing.falloff,
       settings.proportionalEditing.radius,
+      showToast,
       workMode,
     ],
   );
@@ -5288,7 +5655,13 @@ export function useModelerStore() {
             ? createDefaultSubdivisionParams()
             : type === 'solidify'
               ? createDefaultSolidifyParams()
-              : createDefaultBevelParams();
+              : type === 'bevel'
+                ? createDefaultBevelParams()
+                : type === 'boolean'
+                  ? createDefaultBooleanParams()
+                  : type === 'remesh'
+                    ? createDefaultRemeshParams()
+                    : createDefaultMultiresParams();
 
       const newSlot: ModifierSlot = {
         id: generateId('mod'),
@@ -5300,20 +5673,32 @@ export function useModelerStore() {
       };
 
       markTimelapseOp('add_modifier', `Añadir modificador ${MODIFIER_LABELS[type]}`);
+      const hasDeps = collectAffectedProceduralIds([objectId], activeObjects).length > 0;
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === objectId
-              ? { ...o, modifiers: [...(o.modifiers ?? []), newSlot] }
-              : o,
-          ),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === objectId
+                ? { ...o, modifiers: [...(o.modifiers ?? []), newSlot] }
+                : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
+      if (hasDeps) {
+        setMeshRevision((r) => r + 1);
+      }
       setHasUnsavedChanges(true);
       showToast(`Modificador ${MODIFIER_LABELS[type]} añadido`);
     },
-    [activeObjects, makeSnapshot, markTimelapseOp, pushHistory, showToast],
+    [activeObjects, makeSnapshot, markTimelapseOp, projectMaterials, pushHistory, showToast],
   );
 
   const updateModifier = useCallback(
@@ -5333,43 +5718,61 @@ export function useModelerStore() {
         pushHistory(makeSnapshot());
       }
       markTimelapseOp('update_modifier', 'Ajustar modificador', recordHistory ? 0 : 220);
+      const hasDeps = collectAffectedProceduralIds([objectId], activeObjects).length > 0;
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) => {
-            if (o.id !== objectId) return o;
-            const nextMods = (o.modifiers ?? []).map((m) => {
-              if (m.id !== modifierId) return m;
-              const mergedRaw = patch.params
-                ? {
-                    ...(m.params as Record<string, unknown>),
-                    ...(patch.params as Record<string, unknown>),
-                  }
-                : null;
-              const nextParams = mergedRaw
-                ? m.type === 'mirror'
-                  ? normalizeMirrorParams(mergedRaw)
-                  : m.type === 'subdivision'
-                    ? normalizeSubdivisionParams(mergedRaw)
-                    : m.type === 'solidify'
-                      ? normalizeSolidifyParams(mergedRaw)
-                      : m.type === 'bevel'
-                        ? normalizeBevelParams(mergedRaw)
-                        : mergedRaw
-                : m.params;
-              return {
-                ...m,
-                ...patch,
-                params: nextParams,
-              };
-            });
-            return { ...o, modifiers: nextMods };
-          }),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) => {
+              if (o.id !== objectId) return o;
+              const nextMods = (o.modifiers ?? []).map((m) => {
+                if (m.id !== modifierId) return m;
+                const mergedRaw = patch.params
+                  ? {
+                      ...(m.params as Record<string, unknown>),
+                      ...(patch.params as Record<string, unknown>),
+                    }
+                  : null;
+                const nextParams = mergedRaw
+                  ? m.type === 'mirror'
+                    ? normalizeMirrorParams(mergedRaw)
+                    : m.type === 'subdivision'
+                      ? normalizeSubdivisionParams(mergedRaw)
+                      : m.type === 'solidify'
+                        ? normalizeSolidifyParams(mergedRaw)
+                        : m.type === 'bevel'
+                          ? normalizeBevelParams(mergedRaw)
+                          : m.type === 'boolean'
+                            ? normalizeBooleanParams(mergedRaw)
+                            : m.type === 'remesh'
+                              ? normalizeRemeshParams(mergedRaw)
+                              : m.type === 'multires'
+                                ? normalizeMultiresParams(mergedRaw)
+                                : mergedRaw
+                  : m.params;
+                return {
+                  ...m,
+                  ...patch,
+                  params: nextParams,
+                };
+              });
+              return { ...o, modifiers: nextMods };
+            }),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
+      if (hasDeps) {
+        setMeshRevision((r) => r + 1);
+      }
       setHasUnsavedChanges(true);
     },
-    [activeObjects, makeSnapshot, pushHistory, showToast],
+    [activeObjects, makeSnapshot, markTimelapseOp, projectMaterials, pushHistory, showToast],
   );
 
   const reorderModifier = useCallback(
@@ -5386,17 +5789,29 @@ export function useModelerStore() {
       const [item] = list.splice(idx, 1);
       list.splice(nextIdx, 0, item);
 
+      const hasDeps = collectAffectedProceduralIds([objectId], activeObjects).length > 0;
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === objectId ? { ...o, modifiers: list } : o,
-          ),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === objectId ? { ...o, modifiers: list } : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
+      if (hasDeps) {
+        setMeshRevision((r) => r + 1);
+      }
       setHasUnsavedChanges(true);
     },
-    [activeObjects, makeSnapshot, pushHistory],
+    [activeObjects, makeSnapshot, projectMaterials, pushHistory],
   );
 
   const removeModifier = useCallback(
@@ -5409,29 +5824,45 @@ export function useModelerStore() {
       }
       pushHistory(makeSnapshot());
       markTimelapseOp('remove_modifier', 'Eliminar modificador');
+      const hasDeps = collectAffectedProceduralIds([objectId], activeObjects).length > 0;
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === objectId
-              ? {
-                  ...o,
-                  modifiers: (o.modifiers ?? []).filter((m) => m.id !== modifierId),
-                }
-              : o,
-          ),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === objectId
+                ? {
+                    ...o,
+                    modifiers: (o.modifiers ?? []).filter((m) => m.id !== modifierId),
+                  }
+                : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
+      if (hasDeps) {
+        setMeshRevision((r) => r + 1);
+      }
       setHasUnsavedChanges(true);
       showToast('Modificador eliminado sin alterar la malla base');
     },
-    [activeObjects, makeSnapshot, markTimelapseOp, pushHistory, showToast],
+    [activeObjects, makeSnapshot, markTimelapseOp, projectMaterials, pushHistory, showToast],
   );
 
   const applyModifier = useCallback(
     (objectId: string, modifierId: string) => {
       const target = activeObjects.find((o) => o.id === objectId);
       if (!target) return;
+      if (isProceduralObject(target, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
       if (target.locked) {
         showToast('Desbloquea el objeto antes de aplicar modificadores');
         return;
@@ -5459,18 +5890,26 @@ export function useModelerStore() {
       pushHistory(makeSnapshot());
       markTimelapseOp('apply_modifier', 'Aplicar modificador a geometría');
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === objectId
-              ? {
-                  ...o,
-                  mesh: res.mesh!,
-                  modifiers: res.remainingModifiers ?? [],
-                }
-              : o,
-          ),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === objectId
+                ? {
+                    ...o,
+                    mesh: res.mesh!,
+                    modifiers: res.remainingModifiers ?? [],
+                  }
+                : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
       savedEditSelectionsRef.current.delete(objectId);
       if (workMode === 'edit' && selectedObjectId === objectId) {
@@ -5519,6 +5958,10 @@ export function useModelerStore() {
       const target = activeObjects.find((o) => o.id === objectId);
       if (!target || target.objectType !== 'mesh') {
         return { ok: false, error: 'Objeto no válido para Multiresolución' };
+      }
+      if (isProceduralObject(target, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return { ok: false, error: PROCEDURAL_PROTECTED_NOTICE };
       }
       if (target.locked) {
         showToast('Desbloquea el objeto antes de subdividir');
@@ -5861,6 +6304,10 @@ export function useModelerStore() {
       if (!target || target.objectType !== 'mesh') {
         return { ok: false, error: 'Selecciona un objeto de malla válido.' };
       }
+      if (isProceduralObject(target, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return { ok: false, error: PROCEDURAL_PROTECTED_NOTICE };
+      }
       if (target.locked) {
         showToast('Desbloquea el objeto antes de ejecutar Voxel Remesh');
         return { ok: false, error: 'Objeto bloqueado' };
@@ -5990,6 +6437,10 @@ export function useModelerStore() {
   const startEditOperator = useCallback(
     (type: EditOperatorType) => {
       if (!selectedObject || workMode !== 'edit') return;
+      if (isProceduralObject(selectedObject, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
       if (selectedObject.locked) {
         showToast('El objeto está bloqueado');
         return;
@@ -6619,28 +7070,36 @@ export function useModelerStore() {
       opLabelMap[cfg.type] ?? 'Operación de modelado',
     );
     setProject((p) =>
-      updateActiveScene(p, (scene) => ({
-        ...scene,
-        objects: scene.objects.map((o) => {
-          if (o.id !== operatorSession.objectId) return o;
-          let nextMultires = o.multires;
-          if (nextMultires) {
-            if (
-              o.mesh.vertices.length === finalMesh.vertices.length &&
-              o.mesh.faces.length === finalMesh.faces.length
-            ) {
-              nextMultires = commitMeshChangesToMultires(
-                nextMultires,
-                finalMesh,
-                nextMultires.currentLevel,
-              );
-            } else {
-              nextMultires = undefined;
+      updateActiveScene(p, (scene) => {
+        const updatedScene: SceneData = {
+          ...scene,
+          objects: scene.objects.map((o) => {
+            if (o.id !== operatorSession.objectId) return o;
+            let nextMultires = o.multires;
+            if (nextMultires) {
+              if (
+                o.mesh.vertices.length === finalMesh.vertices.length &&
+                o.mesh.faces.length === finalMesh.faces.length
+              ) {
+                nextMultires = commitMeshChangesToMultires(
+                  nextMultires,
+                  finalMesh,
+                  nextMultires.currentLevel,
+                );
+              } else {
+                nextMultires = undefined;
+              }
             }
-          }
-          return { ...o, mesh: serialized, multires: nextMultires };
-        }),
-      })),
+            return { ...o, mesh: serialized, multires: nextMultires };
+          }),
+        };
+        return applyObjectVersionsAndSyncProcedural(
+          updatedScene,
+          [operatorSession.objectId],
+          { geometry: true },
+          p.materials ?? projectMaterials,
+        ).nextScene;
+      }),
     );
     setEditSelectionMode(nextMode);
     setSelectedComponentIds(nextSelected);
@@ -6682,6 +7141,10 @@ export function useModelerStore() {
   const executeContextualDelete = useCallback(
     (action: DeleteActionType) => {
       if (!selectedObject || workMode !== 'edit') return;
+      if (isProceduralObject(selectedObject, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
       if (selectedComponentIds.size === 0) {
         showToast('No hay componentes seleccionados');
         return;
@@ -6703,12 +7166,20 @@ export function useModelerStore() {
       const updated = res.mesh.toJSON();
       markTimelapseOp(`delete_${action}`, 'Eliminar o disolver geometría');
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === selectedObject.id ? { ...o, mesh: updated } : o,
-          ),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === selectedObject.id ? { ...o, mesh: updated } : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [selectedObject.id],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
       setSelectedComponentIds(res.nextSelectedIds);
       setHasUnsavedChanges(true);
@@ -6718,8 +7189,11 @@ export function useModelerStore() {
       }
     },
     [
+      activeObjects,
       editSelectionMode,
       makeSnapshot,
+      markTimelapseOp,
+      projectMaterials,
       pushHistory,
       selectedComponentIds,
       selectedObject,
@@ -6730,6 +7204,10 @@ export function useModelerStore() {
 
   const executeFillSelection = useCallback(() => {
     if (!selectedObject || workMode !== 'edit') return;
+    if (isProceduralObject(selectedObject, activeObjects)) {
+      showToast(PROCEDURAL_PROTECTED_NOTICE);
+      return;
+    }
     if (selectedObject.locked) {
       showToast('El objeto está bloqueado');
       return;
@@ -6764,12 +7242,20 @@ export function useModelerStore() {
     const updated = result.mesh.toJSON();
     markTimelapseOp('fill_selection', 'Rellenar geometría (F)');
     setProject((p) =>
-      updateActiveScene(p, (scene) => ({
-        ...scene,
-        objects: scene.objects.map((o) =>
-          o.id === selectedObject.id ? { ...o, mesh: updated } : o,
-        ),
-      })),
+      updateActiveScene(p, (scene) => {
+        const updatedScene: SceneData = {
+          ...scene,
+          objects: scene.objects.map((o) =>
+            o.id === selectedObject.id ? { ...o, mesh: updated } : o,
+          ),
+        };
+        return applyObjectVersionsAndSyncProcedural(
+          updatedScene,
+          [selectedObject.id],
+          { geometry: true },
+          p.materials ?? projectMaterials,
+        ).nextScene;
+      }),
     );
     if (nextMode && nextMode !== editSelectionMode) {
       setEditSelectionMode(nextMode);
@@ -6779,8 +7265,11 @@ export function useModelerStore() {
     setMeshRevision((r) => r + 1);
     showToast(message ?? 'Geometría creada');
   }, [
+    activeObjects,
     editSelectionMode,
     makeSnapshot,
+    markTimelapseOp,
+    projectMaterials,
     pushHistory,
     selectedComponentIds,
     selectedObject,
@@ -6790,6 +7279,10 @@ export function useModelerStore() {
 
   const executeConnectVertexPath = useCallback(() => {
     if (!selectedObject || workMode !== 'edit') return;
+    if (isProceduralObject(selectedObject, activeObjects)) {
+      showToast(PROCEDURAL_PROTECTED_NOTICE);
+      return;
+    }
     if (selectedObject.locked) {
       showToast('El objeto está bloqueado');
       return;
@@ -6823,20 +7316,31 @@ export function useModelerStore() {
     const updated = res.result.mesh.toJSON();
     markTimelapseOp('connect_vertex_path', 'Conectar vértices (J)');
     setProject((p) =>
-      updateActiveScene(p, (scene) => ({
-        ...scene,
-        objects: scene.objects.map((o) =>
-          o.id === selectedObject.id ? { ...o, mesh: updated } : o,
-        ),
-      })),
+      updateActiveScene(p, (scene) => {
+        const updatedScene: SceneData = {
+          ...scene,
+          objects: scene.objects.map((o) =>
+            o.id === selectedObject.id ? { ...o, mesh: updated } : o,
+          ),
+        };
+        return applyObjectVersionsAndSyncProcedural(
+          updatedScene,
+          [selectedObject.id],
+          { geometry: true },
+          p.materials ?? projectMaterials,
+        ).nextScene;
+      }),
     );
     setSelectedComponentIds(res.result.nextSelectedIds);
     setHasUnsavedChanges(true);
     setMeshRevision((r) => r + 1);
     showToast(res.message ?? 'Connect Vertex Path aplicado');
   }, [
+    activeObjects,
     editSelectionMode,
     makeSnapshot,
+    markTimelapseOp,
+    projectMaterials,
     pushHistory,
     selectedComponentIds,
     selectedObject,
@@ -6856,6 +7360,10 @@ export function useModelerStore() {
 
   const executeRecalculateOutside = useCallback(() => {
     if (!selectedObject || workMode !== 'edit') return;
+    if (isProceduralObject(selectedObject, activeObjects)) {
+      showToast(PROCEDURAL_PROTECTED_NOTICE);
+      return;
+    }
     if (selectedObject.locked) {
       showToast('El objeto está bloqueado');
       return;
@@ -6876,21 +7384,31 @@ export function useModelerStore() {
       const updated = res.mesh.toJSON();
       markTimelapseOp('recalculate_normals', 'Recalcular normales');
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === selectedObject.id ? { ...o, mesh: updated } : o,
-          ),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === selectedObject.id ? { ...o, mesh: updated } : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [selectedObject.id],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
       setHasUnsavedChanges(true);
       setMeshRevision((r) => r + 1);
     }
     showToast(res.message);
   }, [
+    activeObjects,
     editSelectionMode,
     makeSnapshot,
     markTimelapseOp,
+    projectMaterials,
     pushHistory,
     selectedComponentIds,
     selectedObject,
@@ -6900,6 +7418,10 @@ export function useModelerStore() {
 
   const executeFlipNormals = useCallback(() => {
     if (!selectedObject || workMode !== 'edit') return;
+    if (isProceduralObject(selectedObject, activeObjects)) {
+      showToast(PROCEDURAL_PROTECTED_NOTICE);
+      return;
+    }
     if (selectedObject.locked) {
       showToast('El objeto está bloqueado');
       return;
@@ -6919,19 +7441,30 @@ export function useModelerStore() {
     const updated = res.mesh.toJSON();
     markTimelapseOp('flip_normals', 'Invertir normales');
     setProject((p) =>
-      updateActiveScene(p, (scene) => ({
-        ...scene,
-        objects: scene.objects.map((o) =>
-          o.id === selectedObject.id ? { ...o, mesh: updated } : o,
-        ),
-      })),
+      updateActiveScene(p, (scene) => {
+        const updatedScene: SceneData = {
+          ...scene,
+          objects: scene.objects.map((o) =>
+            o.id === selectedObject.id ? { ...o, mesh: updated } : o,
+          ),
+        };
+        return applyObjectVersionsAndSyncProcedural(
+          updatedScene,
+          [selectedObject.id],
+          { geometry: true },
+          p.materials ?? projectMaterials,
+        ).nextScene;
+      }),
     );
     setHasUnsavedChanges(true);
     setMeshRevision((r) => r + 1);
     showToast(res.message);
   }, [
+    activeObjects,
     editSelectionMode,
     makeSnapshot,
+    markTimelapseOp,
+    projectMaterials,
     pushHistory,
     selectedComponentIds,
     selectedObject,
@@ -6943,6 +7476,10 @@ export function useModelerStore() {
     (objectId: string) => {
       const target = activeObjects.find((o) => o.id === objectId);
       if (!target || !isEditableMeshObject(target)) return;
+      if (isProceduralObject(target, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
       if (target.locked) {
         showToast('El objeto está bloqueado');
         return;
@@ -6958,25 +7495,37 @@ export function useModelerStore() {
         pushHistory(makeSnapshot());
         const updated = res.mesh.toJSON();
         setProject((p) =>
-          updateActiveScene(p, (scene) => ({
-            ...scene,
-            objects: scene.objects.map((o) =>
-              o.id === objectId ? { ...o, mesh: updated } : o,
-            ),
-          })),
+          updateActiveScene(p, (scene) => {
+            const updatedScene: SceneData = {
+              ...scene,
+              objects: scene.objects.map((o) =>
+                o.id === objectId ? { ...o, mesh: updated } : o,
+              ),
+            };
+            return applyObjectVersionsAndSyncProcedural(
+              updatedScene,
+              [objectId],
+              { geometry: true },
+              p.materials ?? projectMaterials,
+            ).nextScene;
+          }),
         );
         setHasUnsavedChanges(true);
         setMeshRevision((r) => r + 1);
       }
       showToast(res.message);
     },
-    [activeObjects, makeSnapshot, pushHistory, showToast],
+    [activeObjects, makeSnapshot, projectMaterials, pushHistory, showToast],
   );
 
   const flipObjectNormals = useCallback(
     (objectId: string) => {
       const target = activeObjects.find((o) => o.id === objectId);
       if (!target || !isEditableMeshObject(target)) return;
+      if (isProceduralObject(target, activeObjects)) {
+        showToast(PROCEDURAL_PROTECTED_NOTICE);
+        return;
+      }
       if (target.locked) {
         showToast('El objeto está bloqueado');
         return;
@@ -6991,18 +7540,26 @@ export function useModelerStore() {
       pushHistory(makeSnapshot());
       const updated = res.mesh.toJSON();
       setProject((p) =>
-        updateActiveScene(p, (scene) => ({
-          ...scene,
-          objects: scene.objects.map((o) =>
-            o.id === objectId ? { ...o, mesh: updated } : o,
-          ),
-        })),
+        updateActiveScene(p, (scene) => {
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) =>
+              o.id === objectId ? { ...o, mesh: updated } : o,
+            ),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { geometry: true },
+            p.materials ?? projectMaterials,
+          ).nextScene;
+        }),
       );
       setHasUnsavedChanges(true);
       setMeshRevision((r) => r + 1);
       showToast(res.message);
     },
-    [activeObjects, makeSnapshot, pushHistory, showToast],
+    [activeObjects, makeSnapshot, projectMaterials, pushHistory, showToast],
   );
 
   // Rendered objects & selection include live operator preview when active

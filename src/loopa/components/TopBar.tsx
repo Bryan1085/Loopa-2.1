@@ -28,6 +28,7 @@ import {
   PanelTopClose,
   Save,
   Settings,
+  Smartphone,
   Sparkles,
   Upload,
 } from 'lucide-react';
@@ -115,6 +116,8 @@ interface TopBarProps {
   onToggleLiner: () => void;
   onOpenApp: (appId: LoopaAppId) => void;
   activeAppId?: LoopaAppId;
+  connectedCompanionCount?: number;
+  onOpenConnectedDevices?: () => void;
 }
 
 const CAMERA_VIEW_PRESETS: {
@@ -177,6 +180,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeAppId,
   onOpenAiAdvisor,
   pwaInstallButton,
+  connectedCompanionCount = 0,
+  onOpenConnectedDevices,
 }) => {
   const [openMenu, setOpenMenu] = useState<{
     key: TopMenuKey;
@@ -451,6 +456,31 @@ export const TopBar: React.FC<TopBarProps> = ({
                 Liner
               </span>
             </button>
+
+            {onOpenConnectedDevices && (
+              <button
+                type="button"
+                data-testid="topbar-connected-devices-btn"
+                onClick={() => {
+                  setOpenMenu(null);
+                  onOpenConnectedDevices();
+                }}
+                title="Dispositivos conectados — Emparejar LOOPA Companion"
+                className={`min-h-[36px] px-2.5 rounded-md border text-[11px] font-semibold flex items-center gap-1.5 transition-colors touch-manipulation ${
+                  connectedCompanionCount > 0
+                    ? 'border-[#5ecd6e]/65 bg-[#16261a] hover:bg-[#1e3524] text-[#5ecd6e]'
+                    : 'border-[#323640] bg-[#22252d] hover:bg-[#2c3039] text-[#cbd5e1] hover:text-white'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">Dispositivos</span>
+                {connectedCompanionCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded bg-[#5ecd6e] text-[#111317] text-[10px] font-bold">
+                    {connectedCompanionCount}
+                  </span>
+                )}
+              </button>
+            )}
 
             {onOpenAiAdvisor && (
               <button
@@ -958,6 +988,39 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </button>
                 );
               })}
+
+              {onOpenConnectedDevices && (
+                <>
+                  <div className="my-1 border-t border-[#272b34]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="suite-connected-devices-btn"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenConnectedDevices();
+                    }}
+                    className="w-full min-h-[44px] px-2.5 py-2 rounded-lg hover:bg-[#252932] border border-transparent text-[#e4e6eb] text-left flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Smartphone className="w-4 h-4 text-[#5ecd6e] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">
+                          Dispositivos conectados
+                        </div>
+                        <div className="text-[10px] text-[#8e95a2] truncate">
+                          Vincular LOOPA Companion por QR
+                        </div>
+                      </div>
+                    </div>
+                    {connectedCompanionCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#16261a] border border-[#5ecd6e]/50 text-[#5ecd6e] text-[10px] font-bold shrink-0">
+                        {connectedCompanionCount}
+                      </span>
+                    )}
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

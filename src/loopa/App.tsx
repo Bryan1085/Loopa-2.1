@@ -101,6 +101,13 @@ import {
 } from './core/ecosystem/signatures';
 import type { LoopaAppId } from './core/ecosystem/types';
 import { ShareWithEcosystemModal } from './components/ecosystem/ShareWithEcosystemModal';
+import {
+  isManuallyEditableMeshObject,
+  isProceduralObject,
+  PROCEDURAL_PROTECTED_NOTICE,
+} from './core/project/hierarchy';
+import { useCompanionBridge } from './companion/useCompanionBridge';
+import { ConnectedDevicesModal } from './components/ConnectedDevicesModal';
 
 export default function App() {
   const store = useModelerStore();
@@ -187,6 +194,7 @@ export default function App() {
   const [settingsModalTab, setSettingsModalTab] =
     useState<SettingsTabId | null>(null);
   const [aiAdvisorOpen, setAiAdvisorOpen] = useState(false);
+  const [connectedDevicesOpen, setConnectedDevicesOpen] = useState(false);
   const [timelapseTarget, setTimelapseTarget] = useState<{
     id: string;
     name: string;
@@ -987,6 +995,13 @@ export default function App() {
   } | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
 
+  const companionBridge = useCompanionBridge(store, activeAppId);
+
+  const handleOpenConnectedDevices = useCallback(() => {
+    setConnectedDevicesOpen(true);
+    void companionBridge.startOrRefreshPairing();
+  }, [companionBridge]);
+
   /** Record what the current app session changed and start a fresh baseline. */
   const commitEcosystemSession = useCallback((): SessionResult | null => {
     const session = sessionRef.current;
@@ -1496,15 +1511,18 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeView, store]);
 
-  const canEditSelected = Boolean(
-    store.selectedObject &&
-      store.selectedObject.objectType === 'mesh' &&
-      !store.selectedObject.locked,
-  );
+  const canEditSelected = isManuallyEditableMeshObject(
+    store.selectedObject,
+    store.renderedObjects,
+  ) && !store.selectedObject?.locked;
 
   const handleSubdivideSelectedMeshForSculpt = useCallback(() => {
     const obj = store.selectedObject;
     if (!obj || obj.objectType !== 'mesh' || obj.locked) return;
+    if (isProceduralObject(obj, store.renderedObjects)) {
+      store.showToast(PROCEDURAL_PROTECTED_NOTICE);
+      return;
+    }
     void store.addMultiresLevel(obj.id).then((res) => {
       if (!res.ok && res.requiresConfirmation && res.estimate) {
         store.showToast(res.estimate.message);
@@ -1895,6 +1913,8 @@ export default function App() {
             void handleShareWithEcosystem(appId);
           }}
           onOpenAiAdvisor={() => setAiAdvisorOpen(true)}
+          connectedCompanionCount={companionBridge.connectedDevicesCount}
+          onOpenConnectedDevices={handleOpenConnectedDevices}
           pwaInstallButton={<PWAInstallButton />}
         />
       )}
@@ -2970,6 +2990,25 @@ export default function App() {
         isOpen={Boolean(launcherProject)}
         onClose={() => setLauncherProject(null)}
         onLaunchApp={handleLaunchAppFromEcosystem}
+      />
+
+      <ConnectedDevicesModal
+        open={connectedDevicesOpen}
+        status={companionBridge.status}
+        error={companionBridge.error}
+        pairing={companionBridge.pairing}
+        devices={companionBridge.devices}
+        isLoadingPairing={companionBridge.isLoadingPairing}
+        onClose={() => setConnectedDevicesOpen(false)}
+        onRefreshPairing={() => {
+          void companionBridge.startOrRefreshPairing();
+        }}
+        onDisconnectDevice={(deviceId) => {
+          void companionBridge.disconnectDevice(deviceId);
+        }}
+        onDisconnectAll={() => {
+          void companionBridge.disconnectAllDevices();
+        }}
       />
 
       <OfflineIndicator />
