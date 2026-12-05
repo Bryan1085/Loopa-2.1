@@ -3,12 +3,14 @@ services:
     name: loopa-companion-bridge
     runtime: node
     plan: free
-    buildCommand: npm install --include=dev && npm run build
+    buildCommand: bun install --frozen-lockfile && bun run build
     startCommand: npx tsx server.ts
     healthCheckPath: /healthz
     envVars:
       - key: NODE_VERSION
         value: 22.16.0
+      - key: BUN_VERSION
+        value: 1.4.5
       - key: NODE_ENV
         value: production
       - key: COMPANION_ALLOWED_ORIGINS
