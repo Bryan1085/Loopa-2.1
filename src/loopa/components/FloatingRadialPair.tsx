@@ -53,6 +53,7 @@ interface FloatingRadialPairProps {
   projection: CameraProjection;
   displayMode: ViewportDisplayMode;
   xrayTransparency: number;
+  showWireframeOverlay?: boolean;
   showFaceOrientation: boolean;
   showGrid: boolean;
   showAxes: boolean;
@@ -94,6 +95,7 @@ interface FloatingRadialPairProps {
   onToggleXray: () => void;
   onSelectDisplayMode: (mode: ViewportDisplayMode) => void;
   onChangeXrayTransparency: (value: number) => void;
+  onToggleWireframeOverlay?: () => void;
   onToggleFaceOrientation: () => void;
   onToggleGrid: () => void;
   onToggleAxes: () => void;
@@ -173,6 +175,7 @@ export const FloatingRadialPair: React.FC<FloatingRadialPairProps> = ({
   projection,
   displayMode,
   xrayTransparency,
+  showWireframeOverlay = false,
   showFaceOrientation,
   showGrid,
   showAxes,
@@ -213,6 +216,7 @@ export const FloatingRadialPair: React.FC<FloatingRadialPairProps> = ({
   onToggleXray,
   onSelectDisplayMode,
   onChangeXrayTransparency,
+  onToggleWireframeOverlay,
   onToggleFaceOrientation,
   onToggleGrid,
   onToggleAxes,
@@ -358,6 +362,7 @@ export const FloatingRadialPair: React.FC<FloatingRadialPairProps> = ({
     projection,
     displayMode,
     xrayTransparency,
+    showWireframeOverlay,
     xrayEditMode: displayMode === 'xray',
     showFaceOrientation,
     showGrid,
@@ -399,6 +404,7 @@ export const FloatingRadialPair: React.FC<FloatingRadialPairProps> = ({
     onToggleXray,
     onSelectDisplayMode,
     onChangeXrayTransparency,
+    onToggleWireframeOverlay,
     onToggleFaceOrientation,
     onToggleGrid,
     onToggleAxes,

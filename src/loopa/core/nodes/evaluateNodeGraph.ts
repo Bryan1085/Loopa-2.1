@@ -13,6 +13,7 @@ import {
   Vec2,
   Vec3,
 } from '../mesh/EditableMesh';
+import { computeDerivedEditSelection } from '../mesh/operations';
 import { createCylinderMesh, createTorusMesh, createUVSphereMesh } from '../mesh/primitives';
 import {
   buildTransformRefsFromObjects,
@@ -20,7 +21,11 @@ import {
   hasNonMultiresViewportModifiers,
 } from '../modifiers/evaluateModifiers';
 import { resolveEffectiveObjectData } from '../project/hierarchy';
-import type { MaterialAsset, SceneObjectData } from '../project/types';
+import type {
+  MaterialAsset,
+  ProceduralInstanceBatch,
+  SceneObjectData,
+} from '../project/types';
 import { getCustomNodeByType } from './customNodeRegistry';
 import {
   computeCustomNodeEvalKey,
@@ -30,6 +35,20 @@ import {
 } from './customNodeRuntime';
 import { extractCustomNodeId, isCustomNodeType } from './customNodeTypes';
 import {
+  chainArrayOverInstancesPayload,
+  createArrayTransforms,
+  EvaluatedInstancesPayload,
+  isInstancesPayload,
+  joinGeometryAndInstancePayloads,
+  normalizeArrayAxis,
+  normalizeArrayDistributionMode,
+  realizeInstancesPayload,
+  realizeProceduralInstanceBatches,
+  setMaterialOnInstancesPayload,
+  toProceduralInstanceBatches,
+  transformInstancesPayload,
+} from './instanceUtils';
+import {
   getMathOperationMeta,
   MathOperationId,
   normalizeMathOperationId,
@@ -38,6 +57,23 @@ import {
   ProceduralNodeItem,
   validateProceduralNodeGraph,
 } from './nodeGraphTypes';
+import {
+  buildFieldOnlySelectionMask,
+  buildSelectionMaskFromMesh,
+  DeleteGeometryDomain,
+  EvaluatedSelectionMask,
+  evaluateSelectionRuleAtIndex,
+  GeometrySelectionDomain,
+  getDomainElementCount,
+  getDomainElementId,
+  getElementPositionAndNormal,
+  isEvaluatedSelectionMask,
+  normalizeDeleteGeometryDomain,
+  normalizeDeleteGeometryMode,
+  normalizeGeometrySelectionDomain,
+  normalizeGeometrySelectionMode,
+  resolveSelectionIdsForDomain,
+} from './selectionUtils';
 
 export interface EvaluatedProceduralPoint {
   position: Vec3;
@@ -53,7 +89,8 @@ export interface EvaluatedPointCloudPayload {
 
 export type EvaluatedGeometryPayload =
   | SerializedEditableMesh
-  | EvaluatedPointCloudPayload;
+  | EvaluatedPointCloudPayload
+  | EvaluatedInstancesPayload;
 
 export interface EvaluatedProceduralResult {
   ok: boolean;
@@ -64,6 +101,8 @@ export interface EvaluatedProceduralResult {
     rotation: [number, number, number];
     scale: [number, number, number];
   }>;
+  instanceBatches?: ProceduralInstanceBatch[];
+  isInstanced?: boolean;
   vertexCount: number;
   faceCount: number;
   errors: string[];
@@ -77,6 +116,8 @@ interface FieldEvalContext {
   position: Vec3;
   normal: Vec3;
   seedOffset: number;
+  isElementEval?: boolean;
+  domain?: GeometrySelectionDomain | 'point';
 }
 
 const DEFAULT_FIELD_CTX: FieldEvalContext = {
@@ -820,6 +861,123 @@ export function evaluateProceduralNodeGraph(
     return fallback;
   };
 
+  const ensureSerializedMesh = (
+    payload: unknown,
+    contextLabel: string,
+  ): SerializedEditableMesh | null => {
+    if (isSerializedMesh(payload)) return payload;
+    if (isInstancesPayload(payload)) {
+      const realized = realizeInstancesPayload(payload, MAX_PROCEDURAL_VERTICES);
+      if (realized.truncated) {
+        runtimeErrors.push(
+          `${contextLabel} limitó la realización automática de instancias a ${MAX_PROCEDURAL_VERTICES} vértices.`,
+        );
+      }
+      return realized.mesh;
+    }
+    return null;
+  };
+
+  const resolveSelectionForMesh = (
+    node: ProceduralNodeItem,
+    mesh: EditableMesh,
+    requestedDomain: DeleteGeometryDomain,
+    getInput: (
+      inSocketId: string,
+      fallback: unknown,
+      evalCtx?: FieldEvalContext,
+    ) => unknown,
+  ): { domain: GeometrySelectionDomain; ids: Set<string> } => {
+    const hasSelLink = graph.links.some(
+      (l) => l.toNodeId === node.id && l.toSocketId === 'selection',
+    );
+    const fallbackDomain: GeometrySelectionDomain =
+      requestedDomain === 'auto' ? 'face' : requestedDomain;
+
+    if (!hasSelLink) {
+      const staticSel = toBool(getParamOrSocket(node, 'selection', true), true);
+      if (!staticSel) {
+        return { domain: fallbackDomain, ids: new Set() };
+      }
+      if (fallbackDomain === 'vertex') {
+        return { domain: 'vertex', ids: new Set(mesh.vertices.map((v) => v.id)) };
+      }
+      if (fallbackDomain === 'edge') {
+        return { domain: 'edge', ids: new Set(mesh.edges.map((e) => e.id)) };
+      }
+      return { domain: 'face', ids: new Set(mesh.faces.map((f) => f.id)) };
+    }
+
+    const topSel = getInput('selection', true, DEFAULT_FIELD_CTX);
+    if (isEvaluatedSelectionMask(topSel)) {
+      const targetDomain: GeometrySelectionDomain =
+        requestedDomain === 'auto' ? topSel.domain : requestedDomain;
+
+      if (topSel.isFieldOnly) {
+        const count = getDomainElementCount(mesh, topSel.domain);
+        const seedIds = new Set<string>();
+        for (let i = 0; i < count; i++) {
+          const { position, normal } = getElementPositionAndNormal(mesh, topSel.domain, i);
+          const selected = Boolean(
+            getInput('selection', true, {
+              index: i,
+              count,
+              position,
+              normal,
+              seedOffset: 97,
+              isElementEval: true,
+              domain: topSel.domain,
+            }),
+          );
+          if (selected) {
+            const elId = getDomainElementId(mesh, topSel.domain, i);
+            if (elId) seedIds.add(elId);
+          }
+        }
+        if (topSel.domain === targetDomain) {
+          return { domain: targetDomain, ids: seedIds };
+        }
+        const derived = computeDerivedEditSelection(mesh, topSel.domain, seedIds);
+        return {
+          domain: targetDomain,
+          ids:
+            targetDomain === 'vertex'
+              ? derived.vertexIds
+              : targetDomain === 'edge'
+                ? derived.edgeIds
+                : derived.faceIds,
+        };
+      }
+
+      return {
+        domain: targetDomain,
+        ids: resolveSelectionIdsForDomain(mesh, topSel, targetDomain),
+      };
+    }
+
+    const count = getDomainElementCount(mesh, fallbackDomain);
+    const ids = new Set<string>();
+    for (let i = 0; i < count; i++) {
+      const { position, normal } = getElementPositionAndNormal(mesh, fallbackDomain, i);
+      const selected = Boolean(
+        getInput('selection', true, {
+          index: i,
+          count,
+          position,
+          normal,
+          seedOffset: 97,
+          isElementEval: true,
+          domain: fallbackDomain,
+        }),
+      );
+      if (selected) {
+        const elId = getDomainElementId(mesh, fallbackDomain, i);
+        if (elId) ids.add(elId);
+      }
+    }
+    return { domain: fallbackDomain, ids };
+  };
+
   const evaluateNodeOutput = (
     nodeId: string,
     socketId: string,
@@ -829,7 +987,7 @@ export function evaluateProceduralNodeGraph(
     if (!node) return null;
 
     const fieldDependent = isFieldNode(nodeId);
-    if (!fieldDependent && staticCache.has(`${nodeId}::${socketId}`)) {
+    if (!ctx.isElementEval && !fieldDependent && staticCache.has(`${nodeId}::${socketId}`)) {
       return staticCache.get(`${nodeId}::${socketId}`);
     }
 
@@ -1109,6 +1267,10 @@ export function evaluateProceduralNodeGraph(
           } satisfies EvaluatedPointCloudPayload;
           break;
         }
+        if (isInstancesPayload(geom)) {
+          outputValue = transformInstancesPayload(geom, mat);
+          break;
+        }
         if (!isSerializedMesh(geom)) {
           outputValue = null;
           break;
@@ -1133,12 +1295,29 @@ export function evaluateProceduralNodeGraph(
         const hasOffsetLink = graph.links.some(
           (l) => l.toNodeId === nodeId && l.toSocketId === 'offset',
         );
+        const hasSelLink = graph.links.some(
+          (l) => l.toNodeId === nodeId && l.toSocketId === 'selection',
+        );
         const strength = toNum(node.params?.strength, 1.0);
         const staticOffset = toVec3(getParamOrSocket(node, 'offset', [0, 0, 0]), [0, 0, 0]);
 
         if (isPointCloudPayload(geom)) {
           const count = geom.points.length;
           const nextPoints = geom.points.map((pt, i) => {
+            const selCtx: FieldEvalContext = {
+              index: i,
+              count,
+              position: [pt.position[0], pt.position[1], pt.position[2]],
+              normal: [pt.normal[0], pt.normal[1], pt.normal[2]],
+              seedOffset: 97,
+              isElementEval: true,
+              domain: 'point',
+            };
+            const isSelected = hasSelLink
+              ? Boolean(getInput('selection', true, selCtx))
+              : toBool(getParamOrSocket(node, 'selection', true), true);
+            if (!isSelected) return pt;
+
             const posCtx: FieldEvalContext = {
               index: i,
               count,
@@ -1172,16 +1351,27 @@ export function evaluateProceduralNodeGraph(
           break;
         }
 
-        if (!isSerializedMesh(geom)) {
+        const meshData = ensureSerializedMesh(geom, 'Set Position');
+        if (!meshData) {
           outputValue = null;
           break;
         }
-        const mesh = EditableMesh.fromJSON(geom);
+        const mesh = EditableMesh.fromJSON(meshData);
+        const selectedVertIds = resolveSelectionForMesh(
+          node,
+          mesh,
+          'vertex',
+          getInput,
+        ).ids;
         const count = mesh.vertices.length;
 
         const nextPositions: Vec3[] = new Array(count);
         for (let i = 0; i < count; i++) {
           const v = mesh.vertices[i];
+          if (!selectedVertIds.has(v.id)) {
+            nextPositions[i] = [v.position[0], v.position[1], v.position[2]];
+            continue;
+          }
           const posCtx: FieldEvalContext = {
             index: i,
             count,
@@ -1218,9 +1408,12 @@ export function evaluateProceduralNodeGraph(
       case 'join_geometry': {
         const inputs = getAllInputs('geometry');
         const meshes = inputs.filter(isSerializedMesh);
+        const instancePayloads = inputs.filter(isInstancesPayload);
         const pointClouds = inputs.filter(isPointCloudPayload);
 
-        if (meshes.length > 0) {
+        if (instancePayloads.length > 0) {
+          outputValue = joinGeometryAndInstancePayloads(meshes, instancePayloads);
+        } else if (meshes.length > 0) {
           const combined = new EditableMesh();
           let totalVerts = 0;
           for (const mData of meshes) {
@@ -1247,8 +1440,8 @@ export function evaluateProceduralNodeGraph(
       }
 
       case 'subdivide_mesh': {
-        const geom = getInput('geometry', null);
-        if (!isSerializedMesh(geom)) {
+        const geom = ensureSerializedMesh(getInput('geometry', null), 'Subdivide Mesh');
+        if (!geom) {
           outputValue = null;
           break;
         }
@@ -1277,8 +1470,8 @@ export function evaluateProceduralNodeGraph(
       }
 
       case 'extrude_mesh': {
-        const geom = getInput('geometry', null);
-        if (!isSerializedMesh(geom)) {
+        const geom = ensureSerializedMesh(getInput('geometry', null), 'Extrude Mesh');
+        if (!geom) {
           outputValue = null;
           break;
         }
@@ -1290,9 +1483,14 @@ export function evaluateProceduralNodeGraph(
             ? axisRaw
             : 'normal';
         let mesh = EditableMesh.fromJSON(geom);
-        if (mesh.faces.length > 0 && Math.abs(distance) > 1e-6) {
-          const allFaces = new Set(mesh.faces.map((f) => f.id));
-          mesh = extrudeMesh(mesh, 'face', allFaces, {
+        const resolvedSelection = resolveSelectionForMesh(
+          node,
+          mesh,
+          'auto',
+          getInput,
+        );
+        if (resolvedSelection.ids.size > 0 && Math.abs(distance) > 1e-6) {
+          mesh = extrudeMesh(mesh, resolvedSelection.domain, resolvedSelection.ids, {
             distance,
             axis,
             individual,
@@ -1301,6 +1499,283 @@ export function evaluateProceduralNodeGraph(
         mesh.clearCustomNormals();
         mesh.rebuildIndices();
         outputValue = mesh.toJSON();
+        break;
+      }
+
+      case 'geometry_selection': {
+        const domain = normalizeGeometrySelectionDomain(node.params?.domain);
+        const mode = normalizeGeometrySelectionMode(node.params?.mode);
+        const targetIndex = Math.round(toNum(getInput('index', node.params?.index ?? 0, ctx), 0));
+        const rangeStart = Math.round(toNum(getInput('range_start', node.params?.range_start ?? 0, ctx), 0));
+        const rangeEnd = Math.round(toNum(getInput('range_end', node.params?.range_end ?? 2, ctx), 2));
+        const invert = toBool(getInput('invert', node.params?.invert ?? false, ctx), false);
+        const hasMaskLink = graph.links.some(
+          (l) => l.toNodeId === nodeId && l.toSocketId === 'mask',
+        );
+        const hasGeomLink = graph.links.some(
+          (l) => l.toNodeId === nodeId && l.toSocketId === 'geometry',
+        );
+
+        if (socketId === 'geometry') {
+          const rawGeom = getInput('geometry', null);
+          outputValue = isSerializedMesh(rawGeom)
+            ? rawGeom
+            : ensureSerializedMesh(rawGeom, 'Seleccionar Elementos');
+          break;
+        }
+
+        if (ctx.isElementEval) {
+          const maskBool = hasMaskLink
+            ? Boolean(getInput('mask', true, ctx))
+            : toBool(node.params?.mask, true);
+          outputValue = evaluateSelectionRuleAtIndex({
+            index: ctx.index,
+            mode,
+            targetIndex,
+            rangeStart,
+            rangeEnd,
+            invert,
+            maskValue: maskBool,
+          });
+          break;
+        }
+
+        if (hasGeomLink) {
+          const geomData = ensureSerializedMesh(
+            getInput('geometry', null),
+            'Seleccionar Elementos',
+          );
+          if (!geomData) {
+            outputValue = buildFieldOnlySelectionMask({
+              domain,
+              mode,
+              targetIndex,
+              rangeStart,
+              rangeEnd,
+              invert,
+              maskBool: toBool(node.params?.mask, true),
+            });
+            break;
+          }
+
+          const mesh = EditableMesh.fromJSON(geomData);
+          const staticMaskVal = hasMaskLink
+            ? getInput('mask', true, DEFAULT_FIELD_CTX)
+            : toBool(node.params?.mask, true);
+
+          let evalMask:
+            | ((
+                index: number,
+                totalCount: number,
+                position: Vec3,
+                normal: Vec3,
+              ) => boolean)
+            | undefined;
+
+          if (isEvaluatedSelectionMask(staticMaskVal)) {
+            if (staticMaskVal.isFieldOnly) {
+              evalMask = (idx, count, position, normal) =>
+                Boolean(
+                  getInput('mask', true, {
+                    index: idx,
+                    count,
+                    position,
+                    normal,
+                    seedOffset: 97,
+                    isElementEval: true,
+                    domain,
+                  }),
+                );
+            } else {
+              const allowedIds = resolveSelectionIdsForDomain(
+                mesh,
+                staticMaskVal,
+                domain,
+              );
+              evalMask = (idx) => {
+                const elId = getDomainElementId(mesh, domain, idx);
+                return Boolean(elId && allowedIds.has(elId));
+              };
+            }
+          } else if (hasMaskLink) {
+            evalMask = (idx, count, position, normal) =>
+              Boolean(
+                getInput('mask', true, {
+                  index: idx,
+                  count,
+                  position,
+                  normal,
+                  seedOffset: 97,
+                  isElementEval: true,
+                  domain,
+                }),
+              );
+          } else {
+            const constMask = toBool(staticMaskVal, true);
+            evalMask = () => constMask;
+          }
+
+          outputValue = buildSelectionMaskFromMesh({
+            mesh,
+            domain,
+            mode,
+            targetIndex,
+            rangeStart,
+            rangeEnd,
+            invert,
+            evalMask,
+          }) satisfies EvaluatedSelectionMask;
+          break;
+        }
+
+        const fallbackMaskBool = hasMaskLink
+          ? (() => {
+              const raw = getInput('mask', true, DEFAULT_FIELD_CTX);
+              return typeof raw === 'boolean' ? raw : true;
+            })()
+          : toBool(node.params?.mask, true);
+
+        outputValue = buildFieldOnlySelectionMask({
+          domain,
+          mode,
+          targetIndex,
+          rangeStart,
+          rangeEnd,
+          invert,
+          maskBool: fallbackMaskBool,
+        }) satisfies EvaluatedSelectionMask;
+        break;
+      }
+
+      case 'delete_geometry': {
+        const geom = ensureSerializedMesh(getInput('geometry', null), 'Delete Geometry');
+        if (!geom) {
+          outputValue = null;
+          break;
+        }
+        const requestedDomain = normalizeDeleteGeometryDomain(node.params?.domain);
+        const deleteMode = normalizeDeleteGeometryMode(node.params?.delete_mode);
+        const mesh = EditableMesh.fromJSON(geom);
+        const resolved = resolveSelectionForMesh(
+          node,
+          mesh,
+          requestedDomain,
+          getInput,
+        );
+        if (resolved.ids.size > 0) {
+          if (resolved.domain === 'vertex') {
+            mesh.deleteVertices(resolved.ids);
+          } else if (resolved.domain === 'edge') {
+            mesh.deleteEdges(resolved.ids);
+          } else {
+            if (deleteMode === 'only_faces') {
+              mesh.deleteFaces(resolved.ids);
+            } else {
+              mesh.deleteFacesWithUnusedGeometry(resolved.ids);
+            }
+          }
+        }
+        mesh.clearCustomNormals();
+        mesh.rebuildIndices();
+        outputValue = mesh.toJSON();
+        break;
+      }
+
+      case 'array': {
+        const rawGeom = getInput('geometry', null);
+        const mode = normalizeArrayDistributionMode(node.params?.mode);
+        const count = Math.max(0, Math.min(500, Math.round(toNum(getInput('count', 4), 4))));
+        const defaultOffset: Vec3 = mode === 'radial' ? [0, 0, 0] : [2.2, 0, 0];
+        const offset = toVec3(getInput('offset', defaultOffset), defaultOffset);
+        const spacing = toNum(getInput('spacing', 0), 0);
+        const radius = Math.max(0, toNum(getInput('radius', 3.0), 3.0));
+        const angleDeg = toNum(getInput('angle', 360), 360);
+        const axis = normalizeArrayAxis(node.params?.axis);
+        const alignToCenter = toBool(node.params?.align_to_center, true);
+        const rotationStepDeg = toVec3(getInput('rotation', [0, 0, 0]), [0, 0, 0]);
+        const scaleStep = toVec3(getInput('scale', [1, 1, 1]), [1, 1, 1]);
+        const useInstances = toBool(node.params?.use_instances, true);
+
+        const transforms = createArrayTransforms({
+          count,
+          mode,
+          offset,
+          spacing,
+          radius,
+          angleDeg,
+          axis,
+          alignToCenter,
+          rotationStepDeg,
+          scaleStep,
+        });
+
+        if (isInstancesPayload(rawGeom)) {
+          const chained = chainArrayOverInstancesPayload(rawGeom, transforms, 1000);
+          if (chained.truncated) {
+            runtimeErrors.push('Array limitó el total de copias instanciadas a 1000.');
+          }
+          if (useInstances) {
+            outputValue = chained.payload;
+          } else {
+            const realized = realizeInstancesPayload(chained.payload, MAX_PROCEDURAL_VERTICES);
+            if (realized.truncated) {
+              runtimeErrors.push(
+                `Array realizó solo ${realized.realizedCount} copias (límite ${MAX_PROCEDURAL_VERTICES} vértices).`,
+              );
+            }
+            outputValue = realized.mesh;
+          }
+          break;
+        }
+
+        if (!isSerializedMesh(rawGeom)) {
+          outputValue = null;
+          break;
+        }
+
+        const payload: EvaluatedInstancesPayload = {
+          kind: 'instances',
+          prototypes: [rawGeom],
+          items: transforms.map((tr) => ({
+            prototypeIndex: 0,
+            position: tr.position,
+            rotation: tr.rotation,
+            scale: tr.scale,
+            matrix: tr.matrix,
+          })),
+        };
+
+        if (useInstances) {
+          outputValue = payload;
+        } else {
+          const realized = realizeInstancesPayload(payload, MAX_PROCEDURAL_VERTICES);
+          if (realized.truncated) {
+            runtimeErrors.push(
+              `Array realizó solo ${realized.realizedCount} de ${count} copias (límite ${MAX_PROCEDURAL_VERTICES} vértices).`,
+            );
+          }
+          outputValue = realized.mesh;
+        }
+        break;
+      }
+
+      case 'realize_instances': {
+        const rawGeom = getInput('geometry', null);
+        if (isInstancesPayload(rawGeom)) {
+          const realized = realizeInstancesPayload(rawGeom, MAX_PROCEDURAL_VERTICES);
+          if (realized.truncated) {
+            runtimeErrors.push(
+              `Realize Instances limitó la conversión a ${realized.realizedCount} copias (límite ${MAX_PROCEDURAL_VERTICES} vértices).`,
+            );
+          }
+          outputValue = realized.mesh;
+        } else if (isSerializedMesh(rawGeom)) {
+          outputValue = rawGeom;
+        } else if (isPointCloudPayload(rawGeom)) {
+          outputValue = pointsToMarkerMesh(rawGeom.points);
+        } else {
+          outputValue = null;
+        }
         break;
       }
 
@@ -1373,6 +1848,45 @@ export function evaluateProceduralNodeGraph(
         }
         if (socketId === 'scale') {
           outputValue = [...tr.scale] as Vec3;
+          break;
+        }
+
+        if (
+          targetObj.objectType === 'mesh' &&
+          socketId === 'geometry' &&
+          targetObj.proceduralInstanceBatches &&
+          targetObj.proceduralInstanceBatches.length > 0
+        ) {
+          const asInstance = toBool(
+            getInput(
+              'as_instance',
+              node.params?.as_instance ?? node.params?.asInstance ?? false,
+            ),
+            false,
+          );
+          if (asInstance) {
+            outputValue = {
+              kind: 'instances',
+              prototypes: targetObj.proceduralInstanceBatches.map((b) =>
+                EditableMesh.fromJSON(b.mesh).toJSON(),
+              ),
+              items: targetObj.proceduralInstanceBatches.flatMap((b, protoIdx) =>
+                b.transforms.map((tr) => ({
+                  prototypeIndex: protoIdx,
+                  position: [...tr.position] as Vec3,
+                  rotation: [...tr.rotation] as Vec3,
+                  scale: [...tr.scale] as Vec3,
+                  matrix: [...tr.matrix],
+                })),
+              ),
+            } satisfies EvaluatedInstancesPayload;
+            break;
+          }
+          const realized = realizeProceduralInstanceBatches(
+            targetObj.proceduralInstanceBatches,
+            MAX_PROCEDURAL_VERTICES,
+          );
+          outputValue = realized.mesh;
           break;
         }
 
@@ -1642,14 +2156,23 @@ export function evaluateProceduralNodeGraph(
 
       case 'set_material': {
         const geom = getInput('geometry', null);
-        if (!isSerializedMesh(geom)) {
-          outputValue = null;
-          break;
-        }
         const rawMat = getInput('material', node.params?.material ?? '');
         let matId = typeof rawMat === 'string' ? rawMat.trim() : '';
         if (!matId && projectMaterials && projectMaterials.length > 0) {
           matId = projectMaterials[0].id;
+        }
+        if (isInstancesPayload(geom)) {
+          if (matId) {
+            resolvedMaterialId = matId;
+            outputValue = setMaterialOnInstancesPayload(geom, matId);
+          } else {
+            outputValue = geom;
+          }
+          break;
+        }
+        if (!isSerializedMesh(geom)) {
+          outputValue = null;
+          break;
         }
         const mesh = EditableMesh.fromJSON(geom);
         if (matId) {
@@ -1778,7 +2301,7 @@ export function evaluateProceduralNodeGraph(
 
       case 'group_output': {
         const geom = getInput('geometry', null);
-        if (isSerializedMesh(geom)) {
+        if (isSerializedMesh(geom) || isInstancesPayload(geom)) {
           outputValue = geom;
         } else if (isPointCloudPayload(geom)) {
           outputValue = pointsToMarkerMesh(geom.points);
@@ -1793,7 +2316,7 @@ export function evaluateProceduralNodeGraph(
       }
     }
 
-    if (!fieldDependent) {
+    if (!ctx.isElementEval && !fieldDependent) {
       staticCache.set(`${nodeId}::${socketId}`, outputValue);
     }
     return outputValue;
@@ -1805,6 +2328,43 @@ export function evaluateProceduralNodeGraph(
     if (pendingList.length > 0 && typeof Worker !== 'undefined') {
       scheduleCustomNodeEvaluations(pendingList);
     }
+
+    if (isInstancesPayload(outPayload)) {
+      const instanceBatches = toProceduralInstanceBatches(outPayload);
+      const primaryMesh = outPayload.prototypes[0] ?? new EditableMesh().toJSON();
+      let logicalVertCount = 0;
+      let logicalFaceCount = 0;
+      for (const item of outPayload.items) {
+        const proto = outPayload.prototypes[item.prototypeIndex];
+        if (proto) {
+          logicalVertCount += proto.vertices.length;
+          logicalFaceCount += proto.faces.length;
+        }
+      }
+      const outInstances = outPayload.items.map((item) => ({
+        position: [...item.position] as [number, number, number],
+        rotation: [...item.rotation] as [number, number, number],
+        scale: [...item.scale] as [number, number, number],
+      }));
+      return {
+        ok: runtimeErrors.length === 0,
+        mesh: primaryMesh,
+        isInstanced: true,
+        instanceBatches,
+        instances: outInstances,
+        ...(resolvedMaterialId ? { materialId: resolvedMaterialId } : {}),
+        vertexCount: logicalVertCount,
+        faceCount: logicalFaceCount,
+        errors: [...new Set(runtimeErrors)],
+        ...(pendingCustomNodeIds.size > 0
+          ? {
+              pendingCustomNodeIds: Array.from(pendingCustomNodeIds),
+              pendingCustomRequests: pendingList,
+            }
+          : {}),
+      };
+    }
+
     const mesh = isSerializedMesh(outPayload) ? outPayload : null;
     if (!mesh) {
       return {

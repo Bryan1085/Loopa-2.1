@@ -65,7 +65,7 @@ export function normalizeGeometryResourceLimits(
     raw.maxFacesPerObject === 'auto'
       ? 'auto'
       : typeof raw.maxFacesPerObject === 'number' && Number.isFinite(raw.maxFacesPerObject)
-        ? Math.max(2000, Math.min(2_000_000, Math.round(raw.maxFacesPerObject)))
+        ? Math.max(2000, Math.min(5_000_000, Math.round(raw.maxFacesPerObject)))
         : def.maxFacesPerObject;
   const autoViewportLod =
     typeof raw.autoViewportLod === 'boolean' ? raw.autoViewportLod : def.autoViewportLod;
@@ -87,14 +87,25 @@ export function probeRuntimeDeviceCapabilities(forceRefresh = false): RuntimeDev
   const nav = typeof navigator !== 'undefined'
     ? (navigator as Navigator & { deviceMemory?: number })
     : undefined;
-  const rawDeviceMemory =
-    typeof nav?.deviceMemory === 'number' && Number.isFinite(nav.deviceMemory)
-      ? nav.deviceMemory
-      : 4;
+  const ua = typeof nav?.userAgent === 'string' ? nav.userAgent : '';
   const hardwareConcurrency =
     typeof nav?.hardwareConcurrency === 'number' && Number.isFinite(nav.hardwareConcurrency)
       ? Math.max(1, nav.hardwareConcurrency)
       : 4;
+
+  // Note: Safari/iPadOS/Firefox do not implement navigator.deviceMemory; infer a sensible baseline
+  // from concurrency & UA rather than assuming 4 GB across desktop/Apple Silicon devices.
+  const isTouchDeviceUA = /Android|iPad|iPhone|iPod|Mobile|Tablet/i.test(ua);
+  const inferredMemoryGB =
+    typeof nav?.deviceMemory === 'number' && Number.isFinite(nav.deviceMemory)
+      ? nav.deviceMemory
+      : isTouchDeviceUA
+        ? hardwareConcurrency >= 6
+          ? 6
+          : 4
+        : hardwareConcurrency >= 8
+          ? 16
+          : 8;
 
   let maxTextureSize = 4096;
   let maxRenderbufferSize = 4096;
@@ -118,12 +129,12 @@ export function probeRuntimeDeviceCapabilities(forceRefresh = false): RuntimeDev
     }
   }
 
-  const ua = typeof nav?.userAgent === 'string' ? nav.userAgent : '';
   const isMobileOrTabletHeuristic =
-    /Android|iPad|iPhone|iPod|Mobile|Tablet/i.test(ua) || rawDeviceMemory <= 4;
+    isTouchDeviceUA ||
+    (typeof nav?.deviceMemory === 'number' && nav.deviceMemory <= 4);
 
   cachedCapabilities = {
-    deviceMemoryGB: Math.max(1, rawDeviceMemory),
+    deviceMemoryGB: Math.max(1, inferredMemoryGB),
     hardwareConcurrency,
     maxTextureSize,
     maxRenderbufferSize,
@@ -160,34 +171,34 @@ export function computeAdaptiveBudgets(
   capabilities: RuntimeDeviceCapabilities,
   limits: GeometryResourceLimits,
 ): AdaptiveResourceBudgets {
-  // Base memory budget tailored dynamically to runtime hardware (bounded so tabs remain stable)
+  // Base memory budget tailored dynamically to runtime hardware (bounded so browser tabs stay safe)
   const autoBudgetMB = Math.round(
     Math.max(
-      160,
+      256,
       Math.min(
-        1400,
-        capabilities.deviceMemoryGB * 110 + capabilities.hardwareConcurrency * 16,
+        3072,
+        capabilities.deviceMemoryGB * 165 + capabilities.hardwareConcurrency * 24,
       ),
     ),
   );
   const deviceBudgetMB =
     limits.maxMemoryBudgetMB === 'auto' ? autoBudgetMB : limits.maxMemoryBudgetMB;
 
-  // Rough JS + GPU allocation footprint per sculpted mesh quad/tri (~0.85 KB total with adjacency/GPU buffers)
-  const memoryDerivedHardFaces = Math.round((deviceBudgetMB * 1024) / 1.1);
-  const glIndexCap = capabilities.supportsUint32Indices ? 900_000 : 60_000;
+  // With incremental GPU updates & BVH acceleration, memory footprint per face is lean (~0.55 KB)
+  const memoryDerivedHardFaces = Math.round((deviceBudgetMB * 1024) / 0.65);
+  const glIndexCap = capabilities.supportsUint32Indices ? 2_500_000 : 60_000;
   const autoHardMaxFaces = Math.max(
-    18_000,
+    24_000,
     Math.min(
       glIndexCap,
-      capabilities.isMobileOrTabletHeuristic ? 260_000 : 650_000,
+      capabilities.isMobileOrTabletHeuristic ? 750_000 : 2_200_000,
       memoryDerivedHardFaces,
     ),
   );
 
   const hardMaxFaces =
     limits.maxFacesPerObject === 'auto' ? autoHardMaxFaces : limits.maxFacesPerObject;
-  const recommendedMaxFaces = Math.max(8_000, Math.round(hardMaxFaces * limits.warnThresholdRatio));
+  const recommendedMaxFaces = Math.max(12_000, Math.round(hardMaxFaces * limits.warnThresholdRatio));
 
   return {
     deviceBudgetMB,

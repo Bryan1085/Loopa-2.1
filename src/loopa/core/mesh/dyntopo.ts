@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { EditableMesh, MeshFace, Vec2 } from './EditableMesh';
 import { SculptDyntopoSettings, SculptSymmetryAxes } from '../project/types';
+import { computeWorldSphereLocalBox, SculptMeshAccelerator } from './sculptAcceleration';
 
 export interface DyntopoStepResult {
   modified: boolean;
@@ -41,8 +42,8 @@ function lerpUv(a: Vec2 | undefined, b: Vec2 | undefined): Vec2 | undefined {
 function ensureLocalFacesTriangulated(
   mesh: EditableMesh,
   candidateFaceIds: Set<string>,
+  candidateEdgeIds: Set<string>,
 ): boolean {
-  let changed = false;
   const toReplace: MeshFace[] = [];
   for (const fid of candidateFaceIds) {
     const face = mesh.getFace(fid);
@@ -52,7 +53,6 @@ function ensureLocalFacesTriangulated(
   }
   if (toReplace.length === 0) return false;
 
-  const removeSet = new Set(toReplace.map((f) => f.id));
   const replacements: Array<{
     vids: string[];
     matId?: string;
@@ -74,26 +74,31 @@ function ensureLocalFacesTriangulated(
         : undefined;
       replacements.push({ vids, matId: face.materialId, uvs });
     }
+    mesh.unlinkFaceIncremental(face.id);
+    candidateFaceIds.delete(face.id);
   }
 
-  mesh.deleteFaces(removeSet);
   for (const item of replacements) {
     const created = mesh.addFace(item.vids, item.matId);
-    if (created && item.uvs) {
-      created.uvs = item.uvs;
+    if (created) {
+      if (item.uvs) created.uvs = item.uvs;
+      candidateFaceIds.add(created.id);
+      for (const eid of mesh.getEdgesForFace(created.id)) {
+        candidateEdgeIds.add(eid);
+      }
     }
   }
-  changed = true;
-  return changed;
+  return true;
 }
 
 /**
- * Splits edge (v0, v1) by inserting midpoint vertex `vm` and subdividing adjacent faces
- * (triangles split 1->2 cleanly; polygons insert `vm` into their loop preserving manifold edges).
+ * Splits edge (v0, v1) incrementally in O(degree) by inserting midpoint vertex `vm`
+ * and subdividing adjacent faces without scanning/rebuilding the whole mesh.
  */
-function splitMeshEdge(
+function splitMeshEdgeIncremental(
   mesh: EditableMesh,
   edgeId: string,
+  candidateEdgeIds: Set<string>,
 ): boolean {
   const edge = mesh.getEdge(edgeId);
   if (!edge) return false;
@@ -113,7 +118,6 @@ function splitMeshEdge(
   }
 
   const wasSeam = Boolean(edge.isSeam);
-  const facesToDelete = new Set<string>();
   const facesToAdd: Array<{
     vids: string[];
     matId?: string;
@@ -126,7 +130,6 @@ function splitMeshEdge(
     const n = face.vertexIds.length;
     const hasUvs = Array.isArray(face.uvs) && face.uvs.length === n;
 
-    // Locate edge orientation inside face
     let idxA = -1;
     let idxB = -1;
     for (let i = 0; i < n; i++) {
@@ -140,7 +143,6 @@ function splitMeshEdge(
     }
     if (idxA === -1) continue;
 
-    facesToDelete.add(fid);
     if (n === 3) {
       const idxC = (idxB + 1) % 3;
       const va = face.vertexIds[idxA];
@@ -162,7 +164,6 @@ function splitMeshEdge(
         uvs: uvM && uvB && uvC ? [uvM, [uvB[0], uvB[1]], [uvC[0], uvC[1]]] : undefined,
       });
     } else {
-      // Insert vm between idxA and idxB in polygon
       const nextVids: string[] = [];
       const nextUvs: Vec2[] = [];
       for (let i = 0; i < n; i++) {
@@ -182,17 +183,20 @@ function splitMeshEdge(
         uvs: hasUvs && nextUvs.length === nextVids.length ? nextUvs : undefined,
       });
     }
+
+    mesh.unlinkFaceIncremental(fid);
   }
 
-  // Remove old faces and old edge, then rebuild faces
-  mesh.faces = mesh.faces.filter((f) => !facesToDelete.has(f.id));
-  mesh.edges = mesh.edges.filter((e) => e.id !== edgeId);
-  mesh.rebuildIndices();
+  mesh.unlinkEdgeIncremental(edgeId);
+  candidateEdgeIds.delete(edgeId);
 
   for (const item of facesToAdd) {
     const created = mesh.addFace(item.vids, item.matId);
-    if (created && item.uvs) {
-      created.uvs = item.uvs;
+    if (created) {
+      if (item.uvs) created.uvs = item.uvs;
+      for (const eid of mesh.getEdgesForFace(created.id)) {
+        candidateEdgeIds.add(eid);
+      }
     }
   }
 
@@ -213,10 +217,14 @@ function splitMeshEdge(
 }
 
 /**
- * Safely collapses a short manifold triangle edge by welding `v1` into `v0` at their midpoint,
- * checking the topological link condition so no non-manifold edges or folded slivers are introduced.
+ * Safely collapses a short manifold triangle edge in O(degree) by welding `v1` into `v0`
+ * at their midpoint while maintaining exact topological link invariants.
  */
-function tryCollapseMeshEdge(mesh: EditableMesh, edgeId: string): boolean {
+function tryCollapseMeshEdgeIncremental(
+  mesh: EditableMesh,
+  edgeId: string,
+  candidateEdgeIds: Set<string>,
+): boolean {
   const edge = mesh.getEdge(edgeId);
   if (!edge || edge.isSeam) return false;
 
@@ -227,32 +235,40 @@ function tryCollapseMeshEdge(mesh: EditableMesh, edgeId: string): boolean {
   const adjFaces = mesh.getFacesForEdge(edgeId);
   if (adjFaces.length === 0 || adjFaces.length > 2) return false;
 
-  // Preserve mesh boundary vertices unless both belong to same boundary edge cleanly
   const neighbors0 = new Set(mesh.getConnectedVertices(v0.id));
   const neighbors1 = new Set(mesh.getConnectedVertices(v1.id));
   let commonNeighbors = 0;
   for (const n of neighbors0) {
     if (n !== v1.id && neighbors1.has(n)) commonNeighbors++;
   }
-  // Link condition: interior edge between 2 triangles has exactly 2 common neighbors; boundary edge has 1
   if (adjFaces.length === 2 && commonNeighbors !== 2) return false;
   if (adjFaces.length === 1 && commonNeighbors !== 1) return false;
 
-  // Ensure all affected faces remain triangles (no high-valence n-gon corruption)
   const v0Faces = mesh.getFacesForVertex(v0.id);
   const v1Faces = mesh.getFacesForVertex(v1.id);
   if (v0Faces.length + v1Faces.length < 3) return false;
 
   const adjFaceSet = new Set(adjFaces);
+  const rewireFaces: Array<{
+    vids: string[];
+    matId?: string;
+    uvs?: Vec2[];
+  }> = [];
+
   for (const fid of v1Faces) {
     if (adjFaceSet.has(fid)) continue;
     const face = mesh.getFace(fid);
     if (!face || face.vertexIds.length !== 3) return false;
-    // Reject if collapsing would duplicate v0 in the face
     if (face.vertexIds.includes(v0.id)) return false;
+    const hasUvs = Array.isArray(face.uvs) && face.uvs.length === face.vertexIds.length;
+    rewireFaces.push({
+      vids: face.vertexIds.map((vid) => (vid === v1.id ? v0.id : vid)),
+      matId: face.materialId,
+      uvs: hasUvs ? face.uvs!.map((uv) => [uv[0], uv[1]] as Vec2) : undefined,
+    });
   }
 
-  // Move v0 to midpoint and weld v1 -> v0
+  // Move v0 to midpoint
   v0.position[0] = (v0.position[0] + v1.position[0]) * 0.5;
   v0.position[1] = (v0.position[1] + v1.position[1]) * 0.5;
   v0.position[2] = (v0.position[2] + v1.position[2]) * 0.5;
@@ -260,40 +276,33 @@ function tryCollapseMeshEdge(mesh: EditableMesh, edgeId: string): boolean {
     v0.uv = [(v0.uv[0] + v1.uv[0]) * 0.5, (v0.uv[1] + v1.uv[1]) * 0.5];
   }
 
-  const nextFaces: MeshFace[] = [];
-  for (const face of mesh.faces) {
-    if (adjFaceSet.has(face.id)) continue;
-    if (!face.vertexIds.includes(v1.id)) {
-      nextFaces.push(face);
-      continue;
-    }
-    const mappedVids = face.vertexIds.map((vid) => (vid === v1.id ? v0.id : vid));
-    const unique = new Set(mappedVids);
-    if (unique.size >= 3) {
-      face.vertexIds = mappedVids;
-      nextFaces.push(face);
-    }
-  }
-
-  mesh.faces = nextFaces;
-  mesh.vertices = mesh.vertices.filter((v) => v.id !== v1.id);
-  mesh.edges = mesh.edges.filter((e) => e.v0 !== v1.id && e.v1 !== v1.id);
-  mesh.rebuildIndices();
-
-  // Ensure edges exist for any modified faces
+  // Unlink all faces incident to v1, remove all edges incident to v1, remove v1
   for (const fid of v1Faces) {
-    const f = mesh.getFace(fid);
-    if (!f) continue;
-    for (let i = 0; i < f.vertexIds.length; i++) {
-      mesh.addEdge(f.vertexIds[i], f.vertexIds[(i + 1) % f.vertexIds.length]);
+    mesh.unlinkFaceIncremental(fid);
+  }
+  const v1Edges = mesh.getEdgesForVertex(v1.id);
+  for (const eid of v1Edges) {
+    mesh.unlinkEdgeIncremental(eid);
+    candidateEdgeIds.delete(eid);
+  }
+  mesh.unlinkVertexIncremental(v1.id);
+
+  for (const item of rewireFaces) {
+    const created = mesh.addFace(item.vids, item.matId);
+    if (created) {
+      if (item.uvs) created.uvs = item.uvs;
+      for (const eid of mesh.getEdgesForFace(created.id)) {
+        candidateEdgeIds.add(eid);
+      }
     }
   }
-  mesh.rebuildIndices();
+
   return true;
 }
 
 /**
  * Performs local Dynamic Topology (Dyntopo) subdivision & optional collapse around a sculpt brush hit.
+ * Uses BVH local spatial pruning and incremental topology updates so high-density meshes stay fast.
  */
 export function applyDyntopoAroundWorldPoint(params: {
   mesh: EditableMesh;
@@ -304,9 +313,19 @@ export function applyDyntopoAroundWorldPoint(params: {
   symmetry: SculptSymmetryAxes;
   dyntopo: SculptDyntopoSettings;
   maxFaces: number;
+  accelerator?: SculptMeshAccelerator | null;
 }): DyntopoStepResult {
-  const { mesh, matrixWorld, matrixWorldInv, worldHit, brushRadius, symmetry, dyntopo, maxFaces } =
-    params;
+  const {
+    mesh,
+    matrixWorld,
+    matrixWorldInv,
+    worldHit,
+    brushRadius,
+    symmetry,
+    dyntopo,
+    maxFaces,
+    accelerator,
+  } = params;
   if (!dyntopo.enabled) {
     return { modified: false, splitCount: 0, collapseCount: 0, hitBudgetLimit: false };
   }
@@ -315,9 +334,11 @@ export function applyDyntopoAroundWorldPoint(params: {
   const splitThreshold = detailSize * 1.35;
   const collapseThreshold = detailSize * 0.42;
   const effectRadius = Math.max(detailSize * 1.5, brushRadius * 1.08);
+  const effectRadiusSq = effectRadius * effectRadius;
 
   const localHit = worldHit.clone().applyMatrix4(matrixWorldInv);
-  const mirrorCenters = getMirrorAxes(symmetry).map(([sx, sy, sz]) =>
+  const axes = getMirrorAxes(symmetry);
+  const mirrorCenters = axes.map(([sx, sy, sz]) =>
     new THREE.Vector3(localHit.x * sx, localHit.y * sy, localHit.z * sz).applyMatrix4(
       matrixWorld,
     ),
@@ -327,37 +348,84 @@ export function applyDyntopoAroundWorldPoint(params: {
   const p1World = new THREE.Vector3();
   const midWorld = new THREE.Vector3();
 
-  // 1. Ensure faces inside brush influence are triangulated first
+  // 1. Collect candidate local faces and edges within brush influence (BVH-accelerated when available)
   const localFaceIds = new Set<string>();
-  for (const v of mesh.vertices) {
-    p0World.set(v.position[0], v.position[1], v.position[2]).applyMatrix4(matrixWorld);
-    for (const center of mirrorCenters) {
-      if (p0World.distanceTo(center) <= effectRadius) {
-        for (const fid of mesh.getFacesForVertex(v.id)) {
-          localFaceIds.add(fid);
+  const candidateEdgeIds = new Set<string>();
+  if (accelerator && accelerator.vertexCount === mesh.vertices.length) {
+    const mInvEl = matrixWorldInv.elements;
+    const searchRadius = effectRadius + splitThreshold * 2.2;
+    const boxIndices = accelerator.queryIndicesScratch;
+    for (let m = 0; m < axes.length; m++) {
+      const [sx, sy, sz] = axes[m];
+      const [minX, minY, minZ, maxX, maxY, maxZ] = computeWorldSphereLocalBox(
+        localHit.x * sx,
+        localHit.y * sy,
+        localHit.z * sz,
+        searchRadius,
+        mInvEl,
+      );
+      const count = accelerator.vertexBvh.queryLocalBox(
+        minX,
+        minY,
+        minZ,
+        maxX,
+        maxY,
+        maxZ,
+        accelerator.positions,
+        boxIndices,
+      );
+      const center = mirrorCenters[m];
+      for (let i = 0; i < count; i++) {
+        const v = mesh.vertices[boxIndices[i]];
+        if (!v) continue;
+        p0World.set(v.position[0], v.position[1], v.position[2]).applyMatrix4(matrixWorld);
+        const dSq = p0World.distanceToSquared(center);
+        if (dSq <= effectRadiusSq) {
+          for (const fid of mesh.getFacesForVertex(v.id)) {
+            localFaceIds.add(fid);
+          }
         }
-        break;
+        for (const eid of mesh.getEdgesForVertex(v.id)) {
+          candidateEdgeIds.add(eid);
+        }
+      }
+    }
+  } else {
+    for (const v of mesh.vertices) {
+      p0World.set(v.position[0], v.position[1], v.position[2]).applyMatrix4(matrixWorld);
+      for (const center of mirrorCenters) {
+        if (p0World.distanceToSquared(center) <= effectRadiusSq) {
+          for (const fid of mesh.getFacesForVertex(v.id)) {
+            localFaceIds.add(fid);
+          }
+          for (const eid of mesh.getEdgesForVertex(v.id)) {
+            candidateEdgeIds.add(eid);
+          }
+          break;
+        }
       }
     }
   }
 
-  let modified = ensureLocalFacesTriangulated(mesh, localFaceIds);
+  let modified = ensureLocalFacesTriangulated(mesh, localFaceIds, candidateEdgeIds);
   let splitCount = 0;
   let collapseCount = 0;
   let hitBudgetLimit = mesh.faces.length >= maxFaces;
 
-  // 2. Local adaptive subdivision along longest edges within brush radius
-  if (dyntopo.subdivide && !hitBudgetLimit) {
+  // 2. Local adaptive subdivision along longest candidate edges within brush radius
+  if (dyntopo.subdivide && !hitBudgetLimit && candidateEdgeIds.size > 0) {
     const maxSplitsPerStep = 28;
     for (let iter = 0; iter < maxSplitsPerStep; iter++) {
-      if (mesh.faces.length + 2 > maxFaces) {
+      if (mesh.getStats().faces + 2 > maxFaces) {
         hitBudgetLimit = true;
         break;
       }
       let bestEdgeId: string | null = null;
       let bestLen = splitThreshold;
 
-      for (const edge of mesh.edges) {
+      for (const edgeId of candidateEdgeIds) {
+        const edge = mesh.getEdge(edgeId);
+        if (!edge) continue;
         const va = mesh.getVertex(edge.v0);
         const vb = mesh.getVertex(edge.v1);
         if (!va || !vb) continue;
@@ -368,11 +436,12 @@ export function applyDyntopoAroundWorldPoint(params: {
 
         midWorld.addVectors(p0World, p1World).multiplyScalar(0.5);
         let inBrush = false;
-        for (const center of mirrorCenters) {
+        for (let c = 0; c < mirrorCenters.length; c++) {
+          const center = mirrorCenters[c];
           if (
-            midWorld.distanceTo(center) <= effectRadius ||
-            p0World.distanceTo(center) <= effectRadius ||
-            p1World.distanceTo(center) <= effectRadius
+            midWorld.distanceToSquared(center) <= effectRadiusSq ||
+            p0World.distanceToSquared(center) <= effectRadiusSq ||
+            p1World.distanceToSquared(center) <= effectRadiusSq
           ) {
             inBrush = true;
             break;
@@ -385,7 +454,7 @@ export function applyDyntopoAroundWorldPoint(params: {
       }
 
       if (!bestEdgeId) break;
-      if (splitMeshEdge(mesh, bestEdgeId)) {
+      if (splitMeshEdgeIncremental(mesh, bestEdgeId, candidateEdgeIds)) {
         splitCount++;
         modified = true;
       } else {
@@ -395,14 +464,15 @@ export function applyDyntopoAroundWorldPoint(params: {
   }
 
   // 3. Optional local edge collapse for over-dense slivers
-  if (dyntopo.collapse && collapseThreshold > 1e-4) {
+  if (dyntopo.collapse && collapseThreshold > 1e-4 && candidateEdgeIds.size > 0) {
     const maxCollapsesPerStep = 14;
     for (let iter = 0; iter < maxCollapsesPerStep; iter++) {
       let shortestEdgeId: string | null = null;
       let shortestLen = collapseThreshold;
 
-      for (const edge of mesh.edges) {
-        if (edge.isSeam) continue;
+      for (const edgeId of candidateEdgeIds) {
+        const edge = mesh.getEdge(edgeId);
+        if (!edge || edge.isSeam) continue;
         const va = mesh.getVertex(edge.v0);
         const vb = mesh.getVertex(edge.v1);
         if (!va || !vb) continue;
@@ -413,8 +483,8 @@ export function applyDyntopoAroundWorldPoint(params: {
 
         midWorld.addVectors(p0World, p1World).multiplyScalar(0.5);
         let inBrush = false;
-        for (const center of mirrorCenters) {
-          if (midWorld.distanceTo(center) <= effectRadius) {
+        for (let c = 0; c < mirrorCenters.length; c++) {
+          if (midWorld.distanceToSquared(mirrorCenters[c]) <= effectRadiusSq) {
             inBrush = true;
             break;
           }
@@ -426,7 +496,7 @@ export function applyDyntopoAroundWorldPoint(params: {
       }
 
       if (!shortestEdgeId) break;
-      if (tryCollapseMeshEdge(mesh, shortestEdgeId)) {
+      if (tryCollapseMeshEdgeIncremental(mesh, shortestEdgeId, candidateEdgeIds)) {
         collapseCount++;
         modified = true;
       } else {
@@ -436,6 +506,7 @@ export function applyDyntopoAroundWorldPoint(params: {
   }
 
   if (modified) {
+    mesh.compactIncrementalDeletions();
     mesh.clearCustomNormals();
   }
   return { modified, splitCount, collapseCount, hitBudgetLimit };

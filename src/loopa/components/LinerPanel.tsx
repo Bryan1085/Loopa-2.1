@@ -176,6 +176,8 @@ interface LinerPanelProps {
   ) => Promise<void>;
   onDeleteMultiresHigherLevels?: (objectId: string) => void;
   onApplyMultires?: (objectId: string) => Promise<void>;
+  onApplyProceduralNodesModifier?: (objectId: string) => void;
+  onOpenObjectInNodes?: (objectId: string) => void;
   onClose?: () => void;
 }
 
@@ -308,6 +310,8 @@ export const LinerPanel: React.FC<LinerPanelProps> = ({
   onSetMultiresMode,
   onDeleteMultiresHigherLevels,
   onApplyMultires,
+  onApplyProceduralNodesModifier,
+  onOpenObjectInNodes,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<'hierarchy' | 'modifiers'>(
@@ -1007,6 +1011,8 @@ export const LinerPanel: React.FC<LinerPanelProps> = ({
             onSetMultiresMode={onSetMultiresMode}
             onDeleteMultiresHigherLevels={onDeleteMultiresHigherLevels}
             onApplyMultires={onApplyMultires}
+            onApplyProceduralNodesModifier={onApplyProceduralNodesModifier}
+            onOpenObjectInNodes={onOpenObjectInNodes}
           />
         </div>
       ) : (

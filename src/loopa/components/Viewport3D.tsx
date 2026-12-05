@@ -26,6 +26,7 @@ import {
   TouchControlSettings,
   TouchModifierState,
   TransformTool,
+  ViewportDisplayMode,
   ViewportProfile,
   WorkMode,
 } from '../core/project/types';
@@ -58,6 +59,10 @@ import {
   ContextMenuState,
   ViewportContextMenu,
 } from './ViewportContextMenu';
+import {
+  ShadingModeIcon,
+  WireframeOverlayIcon,
+} from './ViewportDisplaySelector';
 
 export interface Viewport3DHandle {
   focusSelected: () => void;
@@ -135,6 +140,8 @@ interface Viewport3DProps {
   onChangeAxisConstraint: (axis: AxisConstraint) => void;
   onToggleProjection: (projection: CameraProjection) => void;
   onToggleXray: () => void;
+  onSelectDisplayMode?: (mode: ViewportDisplayMode) => void;
+  onToggleWireframeOverlay?: () => void;
   onToggleFaceOrientation: () => void;
   onToggleGrid: () => void;
   onToggleMultiSelectTouch: () => void;
@@ -259,6 +266,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       onChangeAxisConstraint,
       onToggleProjection,
       onToggleXray,
+      onSelectDisplayMode,
+      onToggleWireframeOverlay,
       onToggleFaceOrientation,
       onToggleGrid,
       onToggleMultiSelectTouch,
@@ -907,6 +916,53 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               onSelectPreset={handleSelectCameraPreset}
               onToggleCameraRotationLock={onToggleCameraRotationLock}
             />
+            {(onSelectDisplayMode || onToggleWireframeOverlay) && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="pointer-events-auto flex items-center gap-1 rounded-lg border border-[#2f3542] bg-[#14171d]/90 p-1 shadow-md backdrop-blur-sm"
+                role="toolbar"
+                aria-label="Sombreado rápido y wireframe"
+              >
+                {onSelectDisplayMode && (
+                  <button
+                    type="button"
+                    data-testid="viewport-quick-solid-btn"
+                    aria-pressed={settings.displayMode === 'solid'}
+                    title="Vista Sólido"
+                    onClick={() => onSelectDisplayMode('solid')}
+                    className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                      settings.displayMode === 'solid'
+                        ? 'bg-[#2c313b] text-[#5ecd6e]'
+                        : 'text-[#9aa3b2] hover:text-white hover:bg-[#222630]'
+                    }`}
+                  >
+                    <ShadingModeIcon
+                      mode="solid"
+                      active={settings.displayMode === 'solid'}
+                    />
+                  </button>
+                )}
+                {onToggleWireframeOverlay && (
+                  <button
+                    type="button"
+                    data-testid="viewport-quick-wireframe-overlay-btn"
+                    aria-pressed={Boolean(settings.showWireframeOverlay)}
+                    aria-label="Wireframe sobre sólido"
+                    title="Mostrar wireframe sobre sólido"
+                    onClick={onToggleWireframeOverlay}
+                    className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                      settings.showWireframeOverlay
+                        ? 'bg-[#1a2c3d] text-[#7dd3fc] ring-1 ring-[#38bdf8]/60'
+                        : 'text-[#9aa3b2] hover:text-white hover:bg-[#222630]'
+                    }`}
+                  >
+                    <WireframeOverlayIcon
+                      active={Boolean(settings.showWireframeOverlay)}
+                    />
+                  </button>
+                )}
+              </div>
+            )}
             {viewportLabel && (
               <span className="rounded border border-[#2f3542] bg-[#14171d]/85 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[#9aa3b2] backdrop-blur-sm">
                 {viewportLabel}

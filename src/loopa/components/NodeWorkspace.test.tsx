@@ -340,5 +340,58 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
     fireEvent.change(primSelect, { target: { value: "line" } });
     expect(screen.getByLabelText("Primitive Line Count")).toBeVisible();
   });
+
+  it("adds Seleccionar Elementos, Delete Geometry, Array, and Realize Instances with dynamic mode switching", () => {
+    const initialObj = makeProceduralObject();
+
+    const StatefulHarness = () => {
+      const [objState, setObjState] = useState(initialObj);
+      return (
+        <NodeWorkspace
+          selectedObject={objState}
+          objects={[objState]}
+          materials={[]}
+          onSelectObject={vi.fn()}
+          onCreateProceduralObject={vi.fn()}
+          onUpdateObjectProceduralGraph={(_id, graph) => {
+            setObjState((prev) => ({ ...prev, proceduralNodeGraph: graph }));
+          }}
+          onPushNodeHistory={vi.fn()}
+        />
+      );
+    };
+
+    render(<StatefulHarness />);
+
+    const addSelect = screen.getByLabelText("Tipo de nodo procedural para añadir");
+    fireEvent.change(addSelect, { target: { value: "geometry_selection" } });
+    fireEvent.change(addSelect, { target: { value: "delete_geometry" } });
+    fireEvent.change(addSelect, { target: { value: "array" } });
+    fireEvent.change(addSelect, { target: { value: "realize_instances" } });
+
+    expect(screen.getAllByText("Seleccionar Elementos").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Delete Geometry").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Array").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Realize Instances").length).toBeGreaterThan(0);
+
+    // Seleccionar Elementos starts in 'index' mode -> index input visible, switch to 'range' -> range inputs appear
+    expect(screen.getByLabelText("Índice de selección")).toBeVisible();
+    const selModeSelect = screen.getByLabelText("Modo de selección");
+    fireEvent.change(selModeSelect, { target: { value: "range" } });
+    expect(screen.queryByLabelText("Índice de selección")).toBeNull();
+    expect(screen.getByLabelText("Inicio de rango")).toBeVisible();
+    expect(screen.getByLabelText("Fin de rango")).toBeVisible();
+    expect(screen.getByLabelText("Invertir selección")).toBeVisible();
+
+    // Array starts in 'linear' mode -> switch to 'radial' exposes Radius, Angle, Axis, Align to Center
+    expect(screen.queryByLabelText("Array Radius")).toBeNull();
+    const arrayModeSelect = screen.getByLabelText("Modo Array");
+    fireEvent.change(arrayModeSelect, { target: { value: "radial" } });
+    expect(screen.getByLabelText("Array Radius")).toBeVisible();
+    expect(screen.getByLabelText("Array Angle")).toBeVisible();
+    expect(screen.getByLabelText("Eje radial Array")).toBeVisible();
+    expect(screen.getByLabelText("Alinear copias al centro")).toBeVisible();
+    expect(screen.getByLabelText("Usar instancias en Array")).toBeChecked();
+  });
 });
 

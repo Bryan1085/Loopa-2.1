@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Workflow,
 } from 'lucide-react';
 import {
   BevelLimitMethod,
@@ -88,6 +89,8 @@ interface ModifierStackPanelProps {
   ) => Promise<void>;
   onDeleteMultiresHigherLevels?: (objectId: string) => void;
   onApplyMultires?: (objectId: string) => Promise<void>;
+  onApplyProceduralNodesModifier?: (objectId: string) => void;
+  onOpenObjectInNodes?: (objectId: string) => void;
 }
 
 function getModifierIcon(type: ModifierType | string) {
@@ -158,8 +161,11 @@ export const ModifierStackPanel: React.FC<ModifierStackPanelProps> = ({
   onSetMultiresMode,
   onDeleteMultiresHigherLevels,
   onApplyMultires,
+  onApplyProceduralNodesModifier,
+  onOpenObjectInNodes,
 }) => {
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [geometryNodesExpanded, setGeometryNodesExpanded] = useState(true);
   const [pendingMultiresConfirm, setPendingMultiresConfirm] = useState<{
     objectId: string;
     mode: MultiresSubdivisionMode;
@@ -172,6 +178,8 @@ export const ModifierStackPanel: React.FC<ModifierStackPanelProps> = ({
       isEditableMeshObject(selectedObject) &&
       !selectedObject.locked,
   );
+  const proceduralGraph = selectedObject?.proceduralNodeGraph ?? null;
+  const proceduralErrorCount = selectedObject?.proceduralErrors?.length ?? 0;
   const modifiers = selectedObject?.modifiers ?? [];
   const multires = selectedObject?.multires;
   const isTaskBusyOnSelected = Boolean(
@@ -648,7 +656,93 @@ export const ModifierStackPanel: React.FC<ModifierStackPanelProps> = ({
       )}
 
       {/* Modifier Stack */}
-      {modifiers.length === 0 ? (
+      {proceduralGraph && (
+        <div
+          data-testid="geometry-nodes-modifier-card"
+          className={`rounded-lg border transition-colors ${
+            proceduralErrorCount > 0
+              ? 'bg-[#1a1416] border-[#ef4444]/50'
+              : 'bg-[#131a22] border-[#38bdf8]/45'
+          }`}
+        >
+          <div className="px-2 py-1.5 flex items-center justify-between gap-1 border-b border-[#222c38]">
+            <button
+              type="button"
+              onClick={() => setGeometryNodesExpanded((v) => !v)}
+              className="flex items-center gap-1.5 min-w-0 flex-1 text-left py-1"
+            >
+              {geometryNodesExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5 text-[#8e95a2] shrink-0" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-[#8e95a2] shrink-0" />
+              )}
+              <Workflow className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+              <span className="text-[11px] font-semibold text-[#e4e6eb] truncate">
+                Geometry Nodes
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-[#1d2a38] text-[10px] font-mono-tabular text-[#7dd3fc] shrink-0">
+                {proceduralGraph.nodes.length}n
+              </span>
+            </button>
+
+            {onOpenObjectInNodes && (
+              <button
+                type="button"
+                data-testid="liner-open-geometry-nodes-btn"
+                onClick={() => onOpenObjectInNodes(selectedObject.id)}
+                title="Abrir grafo en LOOPA Nodes"
+                className="h-7 px-2 rounded bg-[#1a222d] hover:bg-[#233040] border border-[#2f3d4f] text-[10px] font-semibold text-[#93c5fd] shrink-0 transition-colors"
+              >
+                Abrir nodos
+              </button>
+            )}
+          </div>
+
+          {geometryNodesExpanded && (
+            <div className="p-2.5 space-y-2">
+              <div className="text-[11px] text-[#cbd5e1] leading-snug">
+                Geometría generada por grafo procedural ({proceduralGraph.nodes.length}{' '}
+                {proceduralGraph.nodes.length === 1 ? 'nodo' : 'nodos'} ·{' '}
+                {proceduralGraph.links.length}{' '}
+                {proceduralGraph.links.length === 1 ? 'conexión' : 'conexiones'}).
+              </div>
+
+              {proceduralErrorCount > 0 && (
+                <div className="rounded-md bg-[#2c191c] border border-[#ef4444]/50 px-2 py-1.5 flex items-start gap-1.5 text-[10px] text-[#fca5a5]">
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    {selectedObject.proceduralErrors?.[0] ??
+                      'El grafo contiene advertencias de evaluación.'}
+                  </span>
+                </div>
+              )}
+
+              <div className="pt-1 flex items-center justify-between gap-2 border-t border-[#222c38]">
+                <span className="text-[10px] font-mono-tabular text-[#8e95a2]">
+                  {selectedObject.mesh.vertices.length}v ·{' '}
+                  {selectedObject.mesh.faces.length}c
+                </span>
+
+                {onApplyProceduralNodesModifier && (
+                  <button
+                    type="button"
+                    data-testid="liner-apply-geometry-nodes-btn"
+                    disabled={!canModify || isTaskBusyOnSelected}
+                    onClick={() => onApplyProceduralNodesModifier(selectedObject.id)}
+                    title="Convertir la geometría procedural en una malla estándar editable"
+                    className="h-7 px-2.5 rounded-md bg-[#1d2c3b] hover:bg-[#5ecd6e] hover:text-[#111317] disabled:opacity-40 border border-[#38bdf8]/55 hover:border-[#5ecd6e] text-[11px] font-semibold text-[#bae6fd] flex items-center gap-1 transition-colors"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Aplicar</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {modifiers.length === 0 && !proceduralGraph ? (
         <div className="rounded-lg border border-dashed border-[#2b2e36] bg-[#14161b] px-3 py-5 text-center space-y-1.5">
           <p className="text-xs text-[#9ca3af]">
             Sin modificadores activos.
@@ -657,7 +751,7 @@ export const ModifierStackPanel: React.FC<ModifierStackPanelProps> = ({
             La geometría original permanece intacta hasta que decidas aplicar un modificador.
           </p>
         </div>
-      ) : (
+      ) : modifiers.length > 0 ? (
         <div className="space-y-2">
           {modifiers.map((mod, idx) => {
             const diag = diagnostics[mod.id];
@@ -1944,7 +2038,7 @@ export const ModifierStackPanel: React.FC<ModifierStackPanelProps> = ({
             );
           })}
         </div>
-      )}
+      ) : null}
     </div>
   );
 };

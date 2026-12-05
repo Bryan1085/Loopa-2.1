@@ -117,7 +117,81 @@ export class EditableMesh {
   }
 
   public clone(): EditableMesh {
-    return new EditableMesh(this.toJSON());
+    const copy = new EditableMesh();
+    copy.nextVertexNum = this.nextVertexNum;
+    copy.nextEdgeNum = this.nextEdgeNum;
+    copy.nextFaceNum = this.nextFaceNum;
+
+    const vLen = this.vertices.length;
+    copy.vertices = new Array(vLen);
+    for (let i = 0; i < vLen; i++) {
+      const v = this.vertices[i];
+      const nv: MeshVertex = {
+        id: v.id,
+        position: [v.position[0], v.position[1], v.position[2]],
+        ...(v.uv ? { uv: [v.uv[0], v.uv[1]] as Vec2 } : {}),
+        ...(v.normal
+          ? { normal: [v.normal[0], v.normal[1], v.normal[2]] as Vec3 }
+          : {}),
+        ...(v.hidden ? { hidden: true } : {}),
+      };
+      copy.vertices[i] = nv;
+      copy.vertexMap.set(nv.id, nv);
+      copy.vertexToEdges.set(nv.id, new Set());
+      copy.vertexToFaces.set(nv.id, new Set());
+    }
+
+    const eLen = this.edges.length;
+    copy.edges = new Array(eLen);
+    for (let i = 0; i < eLen; i++) {
+      const e = this.edges[i];
+      const ne: MeshEdge = {
+        id: e.id,
+        v0: e.v0,
+        v1: e.v1,
+        ...(typeof e.bevelWeight === 'number' ? { bevelWeight: e.bevelWeight } : {}),
+        ...(e.isSeam ? { isSeam: true } : {}),
+        ...(e.hidden ? { hidden: true } : {}),
+      };
+      copy.edges[i] = ne;
+      copy.edgeMap.set(ne.id, ne);
+      copy.edgeKeyMap.set(canonicalEdgeKey(ne.v0, ne.v1), ne.id);
+      copy.edgeToFaces.set(ne.id, new Set());
+      copy.vertexToEdges.get(ne.v0)?.add(ne.id);
+      copy.vertexToEdges.get(ne.v1)?.add(ne.id);
+    }
+
+    const fLen = this.faces.length;
+    copy.faces = new Array(fLen);
+    for (let i = 0; i < fLen; i++) {
+      const f = this.faces[i];
+      const nf: MeshFace = {
+        id: f.id,
+        vertexIds: [...f.vertexIds],
+        ...(f.uvs ? { uvs: f.uvs.map((uv) => [uv[0], uv[1]] as Vec2) } : {}),
+        ...(f.normals
+          ? { normals: f.normals.map((n) => [n[0], n[1], n[2]] as Vec3) }
+          : {}),
+        ...(typeof f.materialId === 'string' && f.materialId
+          ? { materialId: f.materialId }
+          : {}),
+        ...(f.hidden ? { hidden: true } : {}),
+      };
+      copy.faces[i] = nf;
+      copy.faceMap.set(nf.id, nf);
+      const n = nf.vertexIds.length;
+      for (let k = 0; k < n; k++) {
+        const a = nf.vertexIds[k];
+        const b = nf.vertexIds[(k + 1) % n];
+        copy.vertexToFaces.get(a)?.add(nf.id);
+        const edgeId = copy.findEdgeId(a, b);
+        if (edgeId) {
+          copy.edgeToFaces.get(edgeId)?.add(nf.id);
+        }
+      }
+    }
+
+    return copy;
   }
 
   public toJSON(): SerializedEditableMesh {
@@ -897,6 +971,55 @@ export class EditableMesh {
       materialGroups,
       materialIds,
     };
+  }
+
+  public unlinkFaceIncremental(faceId: string): MeshFace | undefined {
+    const face = this.faceMap.get(faceId);
+    if (!face) return undefined;
+    this.faceMap.delete(faceId);
+    const n = face.vertexIds.length;
+    for (let i = 0; i < n; i++) {
+      const a = face.vertexIds[i];
+      const b = face.vertexIds[(i + 1) % n];
+      this.vertexToFaces.get(a)?.delete(faceId);
+      const eid = this.findEdgeId(a, b);
+      if (eid) {
+        this.edgeToFaces.get(eid)?.delete(faceId);
+      }
+    }
+    return face;
+  }
+
+  public unlinkEdgeIncremental(edgeId: string): MeshEdge | undefined {
+    const edge = this.edgeMap.get(edgeId);
+    if (!edge) return undefined;
+    this.edgeMap.delete(edgeId);
+    this.edgeKeyMap.delete(canonicalEdgeKey(edge.v0, edge.v1));
+    this.vertexToEdges.get(edge.v0)?.delete(edgeId);
+    this.vertexToEdges.get(edge.v1)?.delete(edgeId);
+    this.edgeToFaces.delete(edgeId);
+    return edge;
+  }
+
+  public unlinkVertexIncremental(vertexId: string): MeshVertex | undefined {
+    const v = this.vertexMap.get(vertexId);
+    if (!v) return undefined;
+    this.vertexMap.delete(vertexId);
+    this.vertexToEdges.delete(vertexId);
+    this.vertexToFaces.delete(vertexId);
+    return v;
+  }
+
+  public compactIncrementalDeletions(): void {
+    if (this.faces.length !== this.faceMap.size) {
+      this.faces = this.faces.filter((f) => this.faceMap.has(f.id));
+    }
+    if (this.edges.length !== this.edgeMap.size) {
+      this.edges = this.edges.filter((e) => this.edgeMap.has(e.id));
+    }
+    if (this.vertices.length !== this.vertexMap.size) {
+      this.vertices = this.vertices.filter((v) => this.vertexMap.has(v.id));
+    }
   }
 
   public deleteVertices(vertexIds: Set<string>): void {

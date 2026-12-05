@@ -53,6 +53,7 @@ import {
   ObjectShadingMode,
   ObjectTransform,
   ObjectTransformChange,
+  ProceduralInstanceBatch,
   SceneObjectData,
   SculptSettings,
   SerializedMultiresData,
@@ -66,8 +67,16 @@ import {
   DEFAULT_SCULPT_SETTINGS,
   SculptStrokeSession,
   createSculptStrokeSession,
+  restorePreStrokeMesh,
   stepSculptStroke,
 } from '../core/mesh/sculptBrushes';
+import {
+  BvhRayHit,
+  SculptRenderBinding,
+  TriangleBvh,
+  applyDirtyVerticesToSculptBinding,
+  buildSculptRenderBinding,
+} from '../core/mesh/sculptAcceleration';
 import { evaluateMultiresLevel } from '../core/mesh/multiresolution';
 import {
   DEFAULT_GEOMETRY_RESOURCE_LIMITS,
@@ -228,11 +237,18 @@ interface ObjectVisual {
   hasActiveModifiers: boolean;
   hasFaces: boolean;
   locked: boolean;
+  sculptBinding?: SculptRenderBinding | null;
+  triangleBvh?: TriangleBvh | null;
+  proceduralInstanceGroup: THREE.Group | null;
+  lastProceduralInstanceBatches: ProceduralInstanceBatch[] | null;
 }
 
 const _v0 = new THREE.Vector3();
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _ndc2 = new THREE.Vector2();
+const _normalMat3 = new THREE.Matrix3();
 const _tbVecCurr = new THREE.Vector3();
 const _tbAxis = new THREE.Vector3();
 const _zeroVec = new THREE.Vector3(0, 0, 0);
@@ -409,6 +425,7 @@ export class ViewportEngine {
   private lastLiveSculptEmitAt = 0;
   private xrayTransparency = 50;
   private showFaceOrientation = false;
+  private showWireframeOverlay = false;
   private editOverlaySourceMesh: EditableMesh | null = null;
   private suppressGizmo = false;
   private loopCutPreviewMode = false;
@@ -427,6 +444,17 @@ export class ViewportEngine {
   private sculptStrokeSession: SculptStrokeSession | null = null;
   private sculptPointerId: number | null = null;
   private sculptGrabPlane = new THREE.Plane();
+  private bvhHitScratch: BvhRayHit = {
+    hit: false,
+    t: Infinity,
+    triIndex: -1,
+    px: 0,
+    py: 0,
+    pz: 0,
+    nx: 0,
+    ny: 0,
+    nz: 1,
+  };
   private sculptCursorGroup = new THREE.Group();
   private sculptCursorMirrorGroup = new THREE.Group();
   private sculptCursorRing: THREE.LineLoop;
@@ -1304,16 +1332,75 @@ export class ViewportEngine {
     ) {
       return null;
     }
-    const collider = this.getEditBaseCollider(visual);
-    if (!collider) return null;
 
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return null;
-    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
-    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.activeCamera);
+    _ndc2.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _ndc2.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(_ndc2, this.activeCamera);
 
     visual.group.updateMatrixWorld(true);
+
+    // Fast O(log T) BVH raycast path when sculpting base mesh without modifiers
+    if (!visual.hasActiveModifiers && visual.sculptBinding) {
+      if (!visual.triangleBvh) {
+        visual.triangleBvh = TriangleBvh.buildFromPositions(visual.sculptBinding.positions);
+        visual.sculptBinding.triangleBvh = visual.triangleBvh;
+      }
+      if (visual.triangleBvh) {
+        _mat4A.copy(visual.group.matrixWorld).invert();
+        _v1.copy(this.raycaster.ray.origin).applyMatrix4(_mat4A);
+        _v2
+          .copy(this.raycaster.ray.origin)
+          .add(this.raycaster.ray.direction)
+          .applyMatrix4(_mat4A)
+          .sub(_v1);
+        const dirLen = _v2.length();
+        if (dirLen > 1e-10) {
+          _v2.divideScalar(dirLen);
+          const posAttr = visual.solidMesh.geometry.getAttribute('position') as
+            | THREE.BufferAttribute
+            | undefined;
+          const positions = (posAttr?.array as Float32Array) ?? visual.sculptBinding.positions;
+          if (
+            visual.triangleBvh.raycastLocal(
+              _v1.x,
+              _v1.y,
+              _v1.z,
+              _v2.x,
+              _v2.y,
+              _v2.z,
+              positions,
+              Infinity,
+              this.bvhHitScratch,
+            )
+          ) {
+            const worldPoint = new THREE.Vector3(
+              this.bvhHitScratch.px,
+              this.bvhHitScratch.py,
+              this.bvhHitScratch.pz,
+            ).applyMatrix4(visual.group.matrixWorld);
+            _normalMat3.getNormalMatrix(visual.group.matrixWorld);
+            const worldNormal = new THREE.Vector3(
+              this.bvhHitScratch.nx,
+              this.bvhHitScratch.ny,
+              this.bvhHitScratch.nz,
+            )
+              .applyMatrix3(_normalMat3)
+              .normalize();
+            const toCam = _v0.subVectors(this.activeCamera.position, worldPoint);
+            if (worldNormal.dot(toCam) < 0) {
+              worldNormal.negate();
+            }
+            return { visual, worldPoint, worldNormal };
+          }
+          return null;
+        }
+      }
+    }
+
+    const collider = this.getEditBaseCollider(visual);
+    if (!collider) return null;
     collider.updateMatrixWorld(true);
     const hits = this.raycaster.intersectObject(collider, false);
     if (hits.length === 0) return null;
@@ -1322,8 +1409,8 @@ export class ViewportEngine {
     const worldPoint = hit.point.clone();
     const worldNormal = new THREE.Vector3(0, 0, 1);
     if (hit.face) {
-      const normalMat = new THREE.Matrix3().getNormalMatrix(collider.matrixWorld);
-      worldNormal.copy(hit.face.normal).applyMatrix3(normalMat).normalize();
+      _normalMat3.getNormalMatrix(collider.matrixWorld);
+      worldNormal.copy(hit.face.normal).applyMatrix3(_normalMat3).normalize();
     } else {
       this.activeCamera.getWorldDirection(worldNormal).negate();
     }
@@ -1478,7 +1565,8 @@ export class ViewportEngine {
   private emitLiveSculptStroke(objectId: string, workingMesh: EditableMesh, force = false): void {
     if (!this.callbacks.onLiveSculptStroke) return;
     const now = performance.now();
-    if (!force && now - this.lastLiveSculptEmitAt < 32) return;
+    const minIntervalMs = workingMesh.faces.length > 100_000 ? 180 : 32;
+    if (!force && now - this.lastLiveSculptEmitAt < minIntervalMs) return;
     this.lastLiveSculptEmitAt = now;
     this.callbacks.onLiveSculptStroke(objectId, workingMesh.clone());
   }
@@ -1489,6 +1577,71 @@ export class ViewportEngine {
     if (!visual || visual.objectType !== 'mesh') return;
     this.applyLiveSculptMeshToVisual(visual, nextMesh.clone());
     this.requestRender();
+  }
+
+  private applyPartialSculptVisualUpdate(
+    visual: ObjectVisual,
+    session: SculptStrokeSession,
+  ): void {
+    const binding = visual.sculptBinding;
+    if (
+      session.lastDyntopoModified ||
+      visual.hasActiveModifiers ||
+      !binding ||
+      binding.vertexCount !== session.workingMesh.vertices.length
+    ) {
+      this.applyLiveSculptMeshToVisual(visual, session.workingMesh);
+      return;
+    }
+
+    if (session.lastDirtyVertexCount <= 0) return;
+
+    const posAttr = visual.solidMesh.geometry.getAttribute('position') as
+      | THREE.BufferAttribute
+      | undefined;
+    const normAttr = visual.solidMesh.geometry.getAttribute('normal') as
+      | THREE.BufferAttribute
+      | undefined;
+    if (!posAttr || !normAttr) {
+      this.applyLiveSculptMeshToVisual(visual, session.workingMesh);
+      return;
+    }
+
+    const wireAttr = visual.wireEdges.visible
+      ? (visual.wireEdges.geometry.getAttribute('position') as THREE.BufferAttribute | undefined)
+      : undefined;
+
+    applyDirtyVerticesToSculptBinding({
+      binding,
+      mesh: session.workingMesh,
+      dirtyVertexIndices: session.lastDirtyVertexIndices,
+      dirtyVertexCount: session.lastDirtyVertexCount,
+      positionAttr: posAttr,
+      normalAttr: normAttr,
+      wireEdgeAttr: wireAttr,
+      updateWireEdges: Boolean(wireAttr),
+    });
+  }
+
+  private syncWireEdgesFromBinding(visual: ObjectVisual): void {
+    const binding = visual.sculptBinding;
+    const mesh = visual.editableMesh;
+    const wireAttr = visual.wireEdges.geometry.getAttribute('position') as
+      | THREE.BufferAttribute
+      | undefined;
+    if (!binding || !wireAttr || mesh.vertices.length !== binding.vertexCount) return;
+    const arr = wireAttr.array as Float32Array;
+    const endpoints = binding.edgeEndpointVertexIndices;
+    const slotCount = endpoints.length;
+    for (let s = 0; s < slotCount; s++) {
+      const p = mesh.vertices[endpoints[s]].position;
+      const off = s * 3;
+      arr[off] = p[0];
+      arr[off + 1] = p[1];
+      arr[off + 2] = p[2];
+    }
+    wireAttr.clearUpdateRanges();
+    wireAttr.needsUpdate = true;
   }
 
   private applyLiveSculptMeshToVisual(visual: ObjectVisual, nextBaseMesh: EditableMesh): void {
@@ -1537,11 +1690,27 @@ export class ViewportEngine {
     this.orbitControls.enableRotate = !this.cameraRotationLocked;
 
     if (session && commit && session.hasModified) {
+      const visual = this.visuals.get(session.objectId);
+      if (visual && !visual.hasActiveModifiers && visual.sculptBinding && !session.topologyModified) {
+        // Sync bounding volume & wire edges cleanly at end of stroke
+        visual.solidMesh.geometry.computeBoundingBox();
+        visual.solidMesh.geometry.computeBoundingSphere();
+        this.syncWireEdgesFromBinding(visual);
+        if (visual.selectionOutline) {
+          visual.selectionOutline.geometry.dispose();
+          const outlineGeometry = visual.solidMesh.geometry.clone();
+          const outlineCenter = visual.solidMesh.geometry.boundingSphere?.center ?? _zeroVec;
+          outlineGeometry.translate(-outlineCenter.x, -outlineCenter.y, -outlineCenter.z);
+          visual.selectionOutline.geometry = outlineGeometry;
+          visual.selectionOutline.position.copy(outlineCenter);
+        }
+      }
       this.callbacks.onCommitSculptStroke?.(session.objectId, session.workingMesh.clone());
     } else if (session && !commit) {
       const visual = this.visuals.get(session.objectId);
       if (visual) {
-        this.applyLiveSculptMeshToVisual(visual, session.beforeMesh.clone());
+        const restored = restorePreStrokeMesh(session);
+        this.applyLiveSculptMeshToVisual(visual, restored);
       }
     }
     this.requestRender();
@@ -1614,13 +1783,14 @@ export class ViewportEngine {
       worldHit: hit.worldPoint,
       worldNormal: hit.worldNormal,
       maxFaces: adaptiveMaxFaces,
+      mutateMeshInPlace: !hit.visual.hasActiveModifiers,
     });
     this.sculptStrokeSession = session;
     this.sculptPointerId = e.pointerId;
 
     const changed = stepSculptStroke(session, hit.worldPoint, hit.worldNormal, true);
     if (changed) {
-      this.applyLiveSculptMeshToVisual(hit.visual, session.workingMesh);
+      this.applyPartialSculptVisualUpdate(hit.visual, session);
       this.emitLiveSculptStroke(hit.visual.id, session.workingMesh, true);
     }
     this.updateSculptCursorVisual(hit.worldPoint, hit.worldNormal);
@@ -1655,7 +1825,7 @@ export class ViewportEngine {
         if (this.raycastPointerToPlane(e.clientX, e.clientY, this.sculptGrabPlane, planeHit)) {
           const changed = stepSculptStroke(session, planeHit, this.sculptGrabPlane.normal);
           if (changed) {
-            this.applyLiveSculptMeshToVisual(visual, session.workingMesh);
+            this.applyPartialSculptVisualUpdate(visual, session);
             this.emitLiveSculptStroke(visual.id, session.workingMesh);
           }
           this.updateSculptCursorVisual(planeHit, this.sculptGrabPlane.normal);
@@ -1672,7 +1842,7 @@ export class ViewportEngine {
       }
       const changed = stepSculptStroke(session, hit.worldPoint, hit.worldNormal);
       if (changed) {
-        this.applyLiveSculptMeshToVisual(hit.visual, session.workingMesh);
+        this.applyPartialSculptVisualUpdate(hit.visual, session);
         this.emitLiveSculptStroke(hit.visual.id, session.workingMesh);
       }
       this.updateSculptCursorVisual(hit.worldPoint, hit.worldNormal);
@@ -1812,6 +1982,22 @@ export class ViewportEngine {
           solidTargets.push(visual.lightPickMesh);
         } else if (visual.lightWireLines && visual.lightWireLines.visible) {
           wireTargets.push(visual.lightWireLines);
+        }
+      } else if (visual.proceduralInstanceGroup) {
+        const solidMeshes = visual.proceduralInstanceGroup.userData.solidMeshes as
+          | THREE.InstancedMesh[]
+          | undefined;
+        const wireMeshes = visual.proceduralInstanceGroup.userData.wireMeshes as
+          | THREE.InstancedMesh[]
+          | undefined;
+        if (!wireframeOnly && solidMeshes && solidMeshes.length > 0) {
+          for (const im of solidMeshes) {
+            if (im.visible) solidTargets.push(im);
+          }
+        } else if (wireMeshes && wireMeshes.length > 0) {
+          for (const wm of wireMeshes) {
+            if (wm.visible) solidTargets.push(wm);
+          }
         }
       } else if (!wireframeOnly && visual.hasFaces) {
         solidTargets.push(visual.solidMesh);
@@ -4035,6 +4221,7 @@ export class ViewportEngine {
     this.displayMode = params.settings.displayMode ?? 'solid';
     this.xrayTransparency = Math.max(10, Math.min(90, params.settings.xrayTransparency ?? 50));
     this.showFaceOrientation = Boolean(params.settings.showFaceOrientation);
+    this.showWireframeOverlay = Boolean(params.settings.showWireframeOverlay);
     this.gestureManager.updateConfig(params.settings.touch);
     this.gestureManager.syncWorkMode(params.workMode);
     this.suppressGizmo =
@@ -4123,13 +4310,15 @@ export class ViewportEngine {
         this.syncLightVisual(visual, objData, isSelected);
       } else {
         const nextPrimaryMatId = objData.materialId ?? null;
+        const nextShading: ObjectShadingMode = objData.shading === 'smooth' ? 'smooth' : 'flat';
+        const instStyleChanged =
+          visual.shading !== nextShading || visual.materialId !== nextPrimaryMatId;
         if (!(
           (this.isAnyTransformDragging() || this.slideSessionBaseMesh !== null) &&
           this.workMode === 'edit' &&
           this.selectedObjectId === objData.id
         )) {
           const modSig = this.buildModifiersSignature(objData, this.sceneTransformRefs);
-          const nextShading: ObjectShadingMode = objData.shading === 'smooth' ? 'smooth' : 'flat';
           const effectiveViewportLevel = this.resolveViewportMultiresLevel(objData);
           const multiresSig = objData.multires
             ? `${objData.multires.currentLevel}:${effectiveViewportLevel}:${objData.multires.mode}`
@@ -4180,6 +4369,14 @@ export class ViewportEngine {
             this.rebuildObjectGeometry(visual);
             visual.group.userData.meshRevision = params.meshRevision;
           }
+        }
+
+        const nextInstBatches = objData.proceduralInstanceBatches ?? null;
+        if (
+          visual.lastProceduralInstanceBatches !== nextInstBatches ||
+          (nextInstBatches && nextInstBatches.length > 0 && instStyleChanged)
+        ) {
+          this.syncProceduralInstanceVisual(visual, objData);
         }
 
         visual.materialId = nextPrimaryMatId;
@@ -4804,6 +5001,156 @@ export class ViewportEngine {
       visual.lightWireLines.geometry.dispose();
       visual.lightWireLines.material.dispose();
     }
+    this.disposeProceduralInstanceGroup(visual);
+  }
+
+  private disposeProceduralInstanceGroup(visual: ObjectVisual): void {
+    const instGroup = visual.proceduralInstanceGroup;
+    if (!instGroup) {
+      visual.lastProceduralInstanceBatches = null;
+      return;
+    }
+    visual.group.remove(instGroup);
+    const geometries = instGroup.userData.geometries as THREE.BufferGeometry[] | undefined;
+    if (geometries) {
+      for (const geo of geometries) {
+        geo.dispose();
+      }
+    }
+    const wireMaterials = instGroup.userData.wireMaterials as
+      | THREE.MeshBasicMaterial[]
+      | undefined;
+    if (wireMaterials) {
+      for (const mat of wireMaterials) {
+        mat.dispose();
+      }
+    }
+    const solidMeshes = instGroup.userData.solidMeshes as THREE.InstancedMesh[] | undefined;
+    if (solidMeshes) {
+      for (const im of solidMeshes) {
+        im.dispose();
+      }
+    }
+    const wireMeshes = instGroup.userData.wireMeshes as THREE.InstancedMesh[] | undefined;
+    if (wireMeshes) {
+      for (const wm of wireMeshes) {
+        wm.dispose();
+      }
+    }
+    visual.proceduralInstanceGroup = null;
+    visual.lastProceduralInstanceBatches = null;
+  }
+
+  private syncProceduralInstanceVisual(
+    visual: ObjectVisual,
+    objData: SceneObjectData,
+  ): void {
+    this.disposeProceduralInstanceGroup(visual);
+    const batches = objData.proceduralInstanceBatches;
+    if (!batches || batches.length === 0) {
+      return;
+    }
+
+    const instGroup = new THREE.Group();
+    instGroup.userData.objectId = objData.id;
+    const geometries: THREE.BufferGeometry[] = [];
+    const wireMaterials: THREE.MeshBasicMaterial[] = [];
+    const solidMeshes: THREE.InstancedMesh[] = [];
+    const wireMeshes: THREE.InstancedMesh[] = [];
+
+    for (const batch of batches) {
+      if (!batch.transforms || batch.transforms.length === 0) continue;
+      const protoMesh = EditableMesh.fromJSON(batch.mesh);
+      const triData = buildSculptRenderBinding(
+        protoMesh,
+        visual.shading,
+        visual.materialId ?? '__default__',
+        false,
+      );
+
+      const solidGeo = new THREE.BufferGeometry();
+      solidGeo.setAttribute('position', new THREE.BufferAttribute(triData.positions, 3));
+      solidGeo.setAttribute('normal', new THREE.BufferAttribute(triData.normals, 3));
+      if (triData.uvs) {
+        solidGeo.setAttribute('uv', new THREE.BufferAttribute(triData.uvs, 2));
+        solidGeo.setAttribute('uv2', new THREE.BufferAttribute(triData.uvs, 2));
+      } else if (triData.positions.length > 0) {
+        const vertCount = triData.positions.length / 3;
+        const boxUvs = new Float32Array(vertCount * 2);
+        for (let i = 0; i < vertCount; i += 1) {
+          const px = triData.positions[i * 3];
+          const py = triData.positions[i * 3 + 1];
+          const pz = triData.positions[i * 3 + 2];
+          const nx = Math.abs(triData.normals[i * 3]);
+          const ny = Math.abs(triData.normals[i * 3 + 1]);
+          const nz = Math.abs(triData.normals[i * 3 + 2]);
+          if (nz >= nx && nz >= ny) {
+            boxUvs[i * 2] = px * 0.5 + 0.5;
+            boxUvs[i * 2 + 1] = py * 0.5 + 0.5;
+          } else if (nx >= ny) {
+            boxUvs[i * 2] = py * 0.5 + 0.5;
+            boxUvs[i * 2 + 1] = pz * 0.5 + 0.5;
+          } else {
+            boxUvs[i * 2] = px * 0.5 + 0.5;
+            boxUvs[i * 2 + 1] = pz * 0.5 + 0.5;
+          }
+        }
+        solidGeo.setAttribute('uv', new THREE.BufferAttribute(boxUvs, 2));
+        solidGeo.setAttribute('uv2', new THREE.BufferAttribute(boxUvs, 2));
+      }
+      solidGeo.clearGroups();
+      for (const grp of triData.materialGroups) {
+        if (grp.count > 0) {
+          solidGeo.addGroup(grp.start, grp.count, grp.materialIndex);
+        }
+      }
+      solidGeo.computeBoundingBox();
+      solidGeo.computeBoundingSphere();
+
+      const instCount = batch.transforms.length;
+      const instMesh = new THREE.InstancedMesh(solidGeo, visual.clayMaterial, instCount);
+      instMesh.userData.objectId = objData.id;
+      instMesh.userData.slotMaterialIds = triData.materialIds;
+      instMesh.castShadow = false;
+      instMesh.receiveShadow = false;
+      for (let i = 0; i < instCount; i++) {
+        _mat4A.fromArray(batch.transforms[i].matrix);
+        instMesh.setMatrixAt(i, _mat4A);
+      }
+      instMesh.instanceMatrix.needsUpdate = true;
+      instMesh.computeBoundingBox();
+      instMesh.computeBoundingSphere();
+
+      const wireMat = new THREE.MeshBasicMaterial({
+        color: 0x9aa3b2,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      });
+      const wireInstMesh = new THREE.InstancedMesh(solidGeo, wireMat, instCount);
+      wireInstMesh.instanceMatrix = instMesh.instanceMatrix;
+      wireInstMesh.count = instCount;
+      wireInstMesh.boundingBox = instMesh.boundingBox;
+      wireInstMesh.boundingSphere = instMesh.boundingSphere;
+      wireInstMesh.userData.objectId = objData.id;
+      wireInstMesh.visible = false;
+
+      geometries.push(solidGeo);
+      wireMaterials.push(wireMat);
+      solidMeshes.push(instMesh);
+      wireMeshes.push(wireInstMesh);
+      instGroup.add(instMesh, wireInstMesh);
+    }
+
+    instGroup.userData.geometries = geometries;
+    instGroup.userData.wireMaterials = wireMaterials;
+    instGroup.userData.solidMeshes = solidMeshes;
+    instGroup.userData.wireMeshes = wireMeshes;
+
+    visual.proceduralInstanceGroup = instGroup;
+    visual.lastProceduralInstanceBatches = batches;
+    visual.group.add(instGroup);
   }
 
   private syncReferenceVisual(
@@ -5016,6 +5363,8 @@ export class ViewportEngine {
         hasActiveModifiers: false,
         hasFaces: false,
         locked: objData.locked,
+        proceduralInstanceGroup: null,
+        lastProceduralInstanceBatches: null,
       };
       this.syncLightVisual(visual, objData, objData.id === this.selectedObjectId);
       return visual;
@@ -5102,6 +5451,8 @@ export class ViewportEngine {
         hasActiveModifiers: false,
         hasFaces: false,
         locked: objData.locked,
+        proceduralInstanceGroup: null,
+        lastProceduralInstanceBatches: null,
       };
       this.syncReferenceVisual(visual, objData, objData.id === this.selectedObjectId);
       return visual;
@@ -5237,9 +5588,14 @@ export class ViewportEngine {
       hasActiveModifiers,
       hasFaces: evalMesh.faces.length > 0,
       locked: objData.locked,
+      proceduralInstanceGroup: null,
+      lastProceduralInstanceBatches: null,
     };
 
     this.rebuildObjectGeometry(visual);
+    if (objData.proceduralInstanceBatches && objData.proceduralInstanceBatches.length > 0) {
+      this.syncProceduralInstanceVisual(visual, objData);
+    }
     return visual;
   }
 
@@ -5316,6 +5672,64 @@ export class ViewportEngine {
       // Solid & X-Ray always render with neutral studio grey (independent of object material)
       solidMat.color.set(inEditOnThis ? '#8b919c' : '#8c929d');
       solidMat.emissive.setHex(0x000000);
+    }
+
+    if (visual.proceduralInstanceGroup) {
+      visual.solidMesh.visible = false;
+      visual.wireEdges.visible = false;
+      if (visual.selectionOutline) {
+        visual.selectionOutline.visible = false;
+      }
+      if (visual.faceOrientationFrontMesh) {
+        visual.faceOrientationFrontMesh.visible = false;
+      }
+      if (visual.faceOrientationBackMesh) {
+        visual.faceOrientationBackMesh.visible = false;
+      }
+      const solidMeshes = visual.proceduralInstanceGroup.userData.solidMeshes as
+        | THREE.InstancedMesh[]
+        | undefined;
+      const wireMeshes = visual.proceduralInstanceGroup.userData.wireMeshes as
+        | THREE.InstancedMesh[]
+        | undefined;
+      if (solidMeshes) {
+        for (const im of solidMeshes) {
+          im.visible = !isWireframe;
+          if (isMaterial && objData) {
+            const imSlotIds = (im.userData.slotMaterialIds as string[] | undefined) ?? [];
+            const slotIds =
+              imSlotIds.length > 0
+                ? imSlotIds
+                : [objData.materialId ?? '__default__'];
+            const slotMats = slotIds.map((sid) =>
+              this.getMaterialForSlotId(sid, objData, visual.clayMaterial),
+            );
+            im.material = slotMats.length <= 1 ? slotMats[0] : slotMats;
+          } else {
+            im.material = visual.clayMaterial;
+          }
+        }
+      }
+      if (wireMeshes) {
+        const showSelectWire = this.workMode === 'object' && isSelected;
+        const showInstWire =
+          isWireframe || isXray || this.showWireframeOverlay || showSelectWire;
+        for (const wm of wireMeshes) {
+          wm.visible = showInstWire;
+          const wMat = wm.material as THREE.MeshBasicMaterial;
+          if (isWireframe) {
+            wMat.color.setHex(showSelectWire ? 0xffc928 : 0x9aa3b2);
+            wMat.opacity = 0.85;
+          } else if (showSelectWire) {
+            wMat.color.setHex(0xffc928);
+            wMat.opacity = 0.35;
+          } else {
+            wMat.color.setHex(0x161c28);
+            wMat.opacity = 0.42;
+          }
+        }
+      }
+      return;
     }
 
     if (visual.faceOrientationFrontMesh && visual.faceOrientationBackMesh) {
@@ -5402,6 +5816,18 @@ export class ViewportEngine {
       wireMat.depthTest = true;
       wireMat.depthWrite = false;
       visual.wireEdges.renderOrder = 2;
+    } else if (this.showWireframeOverlay && visual.hasFaces) {
+      visual.wireEdges.visible = true;
+      wireMat.color.setHex(isSelected ? 0x161c28 : 0x0f131b);
+      const wireTransparent = true;
+      if (wireMat.transparent !== wireTransparent) {
+        wireMat.transparent = wireTransparent;
+        wireMat.needsUpdate = true;
+      }
+      wireMat.opacity = isSelected ? 0.54 : 0.36;
+      wireMat.depthTest = true;
+      wireMat.depthWrite = false;
+      visual.wireEdges.renderOrder = 2;
     } else {
       visual.wireEdges.visible = !visual.hasFaces;
       wireMat.color.setHex(!visual.hasFaces && isSelected ? 0xff9900 : 0xc0c6d0);
@@ -5427,12 +5853,19 @@ export class ViewportEngine {
       return;
     }
     const mesh = visual.editableMesh;
-    const triData = mesh.buildTriangulatedData(visual.shading, visual.materialId ?? '__default__');
+    const triData = buildSculptRenderBinding(
+      mesh,
+      visual.shading,
+      visual.materialId ?? '__default__',
+      this.workMode === 'sculpt' && !visual.hasActiveModifiers,
+    );
 
     visual.hasFaces = triData.triangleToFaceId.length > 0;
     visual.triangleToFaceId = triData.triangleToFaceId;
     visual.faceToTriangleRange = triData.faceToTriangleRange;
     visual.slotMaterialIds = triData.materialIds;
+    visual.sculptBinding = !visual.hasActiveModifiers ? triData.binding : null;
+    visual.triangleBvh = !visual.hasActiveModifiers ? triData.binding.triangleBvh : null;
 
     const solidGeo = new THREE.BufferGeometry();
     solidGeo.setAttribute('position', new THREE.BufferAttribute(triData.positions, 3));
@@ -5503,23 +5936,8 @@ export class ViewportEngine {
       visual.faceOrientationBackMesh.visible = faceOrientActive;
     }
 
-    // Topological edges
-    const edgePositions = new Float32Array(mesh.edges.length * 6);
-    let ptr = 0;
-    for (const edge of mesh.edges) {
-      const v0 = mesh.getVertex(edge.v0);
-      const v1 = mesh.getVertex(edge.v1);
-      if (!v0 || !v1) continue;
-      edgePositions[ptr++] = v0.position[0];
-      edgePositions[ptr++] = v0.position[1];
-      edgePositions[ptr++] = v0.position[2];
-      edgePositions[ptr++] = v1.position[0];
-      edgePositions[ptr++] = v1.position[1];
-      edgePositions[ptr++] = v1.position[2];
-    }
-
     const wireGeo = new THREE.BufferGeometry();
-    wireGeo.setAttribute('position', new THREE.BufferAttribute(edgePositions.subarray(0, ptr), 3));
+    wireGeo.setAttribute('position', new THREE.BufferAttribute(triData.edgePositions, 3));
     wireGeo.computeBoundingBox();
     wireGeo.computeBoundingSphere();
     visual.wireEdges.geometry.dispose();

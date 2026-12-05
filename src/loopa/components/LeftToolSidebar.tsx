@@ -85,73 +85,7 @@ import type {
 import { DeleteMenuPopover } from './DeleteMenuPopover';
 import { PrimitiveMenu } from './PrimitiveMenu';
 import { FalloffCurveIcon, ProportionalIcon } from './ProportionalIcons';
-
-function SculptBrushIcon({ brush, active }: { brush: SculptBrushType; active: boolean }) {
-  const iconColor = active
-    ? '#111215'
-    : (SCULPT_BRUSH_DEFS.find((definition) => definition.id === brush)?.accentColor ?? '#fbbf24');
-  const common = {
-    fill: 'none',
-    stroke: iconColor,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-    strokeWidth: 1.7,
-  };
-  const glyphs: Record<SculptBrushType, React.ReactNode> = {
-    draw: <path d="M3 14c3-8 6 7 11 0s4-5 5-7" />,
-    smooth: (
-      <>
-        <path d="M3 7c2-3 4 3 6 0s4 3 6 0 4 3 6 0" />
-        <path d="M3 13c2-3 4 3 6 0s4 3 6 0 4 3 6 0" />
-      </>
-    ),
-    grab: (
-      <>
-        <path d="M4 10h12M4 10l3-3M4 10l3 3M16 10l-3-3M16 10l-3 3" />
-        <path d="M10 3v14M10 3 8 5m2-2 2 2M10 17l-2-2m2 2 2-2" />
-      </>
-    ),
-    clay: (
-      <>
-        <path d="M3 15c3-5 5 2 8-2s5 1 10-4" />
-        <path d="M4 18h15M6 5h12" />
-      </>
-    ),
-    inflate: (
-      <>
-        <circle cx="11" cy="10" r="3.5" />
-        <path d="M11 2v3M11 15v4M3 10h3m10 0h3M5.5 4.5l2 2m7 7 2 2m0-11-2 2m-7 7-2 2" />
-      </>
-    ),
-    crease: <path d="m3 5 5 4 3-3 3 8 6-7" />,
-    flatten: (
-      <>
-        <path d="M3 15h18M5 12l3-5h8l3 5" />
-        <path d="M7 18h10" />
-      </>
-    ),
-    pinch: (
-      <>
-        <path d="M3 5l7 5-7 5M19 5l-7 5 7 5" />
-        <path d="M10 10h4" />
-      </>
-    ),
-    draw_sharp: <path d="m3 16 5-9 3 6 3-8 7 11H3Z" />,
-    clay_strips: (
-      <>
-        <path d="M3 7c4-4 6 4 10 0s5 0 8-2" />
-        <path d="M3 12c4-4 6 4 10 0s5 0 8-2" />
-        <path d="M3 17c4-4 6 4 10 0s5 0 8-2" />
-      </>
-    ),
-  };
-
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="w-4 h-4 shrink-0" {...common}>
-      {glyphs[brush]}
-    </svg>
-  );
-}
+import { SculptBrushThumbnail } from './SculptBrushThumbnail';
 
 interface LeftToolSidebarProps {
   displayMode: LeftToolbarDisplayMode;
@@ -456,6 +390,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
   const [showDeletePopover, setShowDeletePopover] = useState(false);
   const [voxelSize, setVoxelSize] = useState(0.08);
   const [confirmVoxelWarning, setConfirmVoxelWarning] = useState(false);
+  const [showCompactRemeshControls, setShowCompactRemeshControls] = useState(false);
   const [pendingSculptMultiresConfirm, setPendingSculptMultiresConfirm] =
     useState<GeometryOperationResourceEstimate | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
@@ -1665,7 +1600,73 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
       visible: !isNodesApp && workMode === 'sculpt',
       renderBody: () => (
         <>
-          <div className={isCompact ? 'flex flex-col gap-1' : 'grid grid-cols-2 gap-1'}>
+          {/* Quick-Access Remesh Action (visible at top of Sculpt controls in both expanded & compact) */}
+          {onRunVoxelRemesh && (
+            <div className="space-y-1">
+              <button
+                type="button"
+                data-testid="sculpt-quick-remesh-btn"
+                disabled={!canEditSelected || Boolean(activeGeometryTask)}
+                onClick={() => {
+                  if (isCompact) {
+                    setShowCompactRemeshControls((prev) => !prev);
+                    setConfirmVoxelWarning(true);
+                  } else {
+                    setConfirmVoxelWarning((prev) => !prev);
+                  }
+                }}
+                aria-expanded={confirmVoxelWarning}
+                aria-label="Remesh rápido (reconstruir topología voxel)"
+                title={`Remesh rápido (${voxelSize.toFixed(2)})`}
+                {...compactTipProps('Remesh rápido')}
+                className={`${
+                  isCompact ? 'h-9 px-1 justify-center' : 'h-8 px-2.5 justify-between'
+                } w-full rounded-lg border flex items-center gap-1.5 text-[11px] font-semibold transition-colors touch-manipulation disabled:opacity-40 ${
+                  confirmVoxelWarning
+                    ? 'bg-[#172838] border-[#38bdf8]/80 text-[#7dd3fc]'
+                    : 'bg-[#161e2a] hover:bg-[#1e2a3a] border-[#2e435b] text-[#bae6fd]'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 shrink-0 text-[#38bdf8] ${
+                      activeGeometryTask?.label === 'Voxel Remesh' ? 'animate-spin' : ''
+                    }`}
+                  />
+                  {!isCompact && <span className="truncate">Remesh</span>}
+                </span>
+                {!isCompact && (
+                  <span className="text-[10px] font-mono-tabular text-[#7dd3fc] shrink-0">
+                    {voxelSize.toFixed(2)}
+                  </span>
+                )}
+              </button>
+
+              {isCompact && showCompactRemeshControls && confirmVoxelWarning && (
+                <div className="rounded bg-[#141a24] border border-[#38bdf8]/55 p-1 space-y-1">
+                  <div className="text-[9px] font-mono-tabular text-center text-[#7dd3fc]">
+                    {voxelSize.toFixed(2)}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="voxel-remesh-compact-apply-btn"
+                    onClick={() => {
+                      if (!selectedMeshObject) return;
+                      setConfirmVoxelWarning(false);
+                      setShowCompactRemeshControls(false);
+                      void onRunVoxelRemesh(selectedMeshObject.id, voxelSize, true);
+                    }}
+                    className="w-full h-6 rounded bg-[#38bdf8] text-[#0f1115] text-[10px] font-bold"
+                  >
+                    OK
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Visual ZBrush/Blender-Style Brush Library */}
+          <div className={isCompact ? 'flex flex-col gap-1' : 'grid grid-cols-2 gap-1.5'}>
             {SCULPT_BRUSH_DEFS.map((brush) => {
               const active = sculptSettings.brush === brush.id;
               return (
@@ -1680,16 +1681,28 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
                   {...compactTipProps(brush.label)}
                   className={`${
                     isCompact
-                      ? 'min-h-[34px] justify-center px-1'
-                      : 'min-h-[34px] justify-start px-2 gap-1.5 text-[11px] font-semibold'
-                  } rounded-lg border flex items-center transition-colors touch-manipulation ${
+                      ? 'p-1 justify-center items-center'
+                      : 'p-1 flex-col items-stretch text-left gap-1'
+                  } rounded-lg border flex transition-all touch-manipulation ${
                     active
-                      ? 'bg-[#fbbf24] border-[#fde68a] text-[#111215]'
-                      : 'bg-[#20232b] hover:bg-[#2a2f3a] border-[#2e3340] text-[#d1d5db] hover:text-white'
+                      ? 'bg-[#2a2314] border-[#fbbf24] text-[#fef3c7] ring-1 ring-[#fbbf24]/50 shadow-sm'
+                      : 'bg-[#1a1d24] hover:bg-[#232732] border-[#2c313d] text-[#d1d5db] hover:text-white'
                   }`}
                 >
-                  <SculptBrushIcon brush={brush.id} active={active} />
-                  {!isCompact && <span className="truncate">{brush.label}</span>}
+                  <SculptBrushThumbnail
+                    brush={brush.id}
+                    active={active}
+                    compact={isCompact}
+                  />
+                  {!isCompact && (
+                    <span
+                      className={`px-0.5 text-[10px] font-semibold leading-tight truncate ${
+                        active ? 'text-[#fde68a]' : 'text-[#e2e8f0]'
+                      }`}
+                    >
+                      {brush.label}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -2595,6 +2608,13 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
       touchSettings,
       seamCount,
       sculptSettings,
+      selectedMeshObject,
+      activeGeometryTask,
+      adaptiveGeometryBudgets,
+      voxelSize,
+      confirmVoxelWarning,
+      showCompactRemeshControls,
+      pendingSculptMultiresConfirm,
       showPrimitivePopover,
       showDeletePopover,
       isCompact,

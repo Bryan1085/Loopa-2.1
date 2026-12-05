@@ -1769,6 +1769,11 @@ export default function App() {
       onSetMultiresMode={store.setMultiresMode}
       onDeleteMultiresHigherLevels={store.deleteMultiresHigherLevels}
       onApplyMultires={store.applyMultires}
+      onApplyProceduralNodesModifier={store.applyProceduralNodesModifier}
+      onOpenObjectInNodes={(objectId) => {
+        store.selectObject(objectId);
+        handleChangeWorkspace('nodes');
+      }}
       onClose={() =>
         updateToolbarPrefs((prev) => ({
           ...prev,
@@ -1858,6 +1863,7 @@ export default function App() {
           hasSelectedObject={Boolean(store.selectedObject)}
           displayMode={store.settings.displayMode}
           xrayTransparency={store.settings.xrayTransparency}
+          showWireframeOverlay={Boolean(store.settings.showWireframeOverlay)}
           showFaceOrientation={Boolean(store.settings.showFaceOrientation)}
           showGrid={store.settings.showGrid}
           showAxes={store.settings.showAxes}
@@ -1896,6 +1902,7 @@ export default function App() {
           }
           onSelectDisplayMode={store.setDisplayMode}
           onChangeXrayTransparency={store.setXrayTransparency}
+          onToggleWireframeOverlay={store.toggleWireframeOverlay}
           onToggleFaceOrientation={store.toggleFaceOrientation}
           onToggleGrid={() =>
             store.updateSettings({ showGrid: !store.settings.showGrid })
@@ -2321,6 +2328,8 @@ export default function App() {
               onChangeAxisConstraint={store.setAxisConstraint}
               onToggleProjection={store.setProjection}
               onToggleXray={store.toggleXrayDisplayMode}
+              onSelectDisplayMode={store.setDisplayMode}
+              onToggleWireframeOverlay={store.toggleWireframeOverlay}
               onToggleFaceOrientation={store.toggleFaceOrientation}
               onToggleGrid={() =>
                 store.updateSettings({ showGrid: !store.settings.showGrid })
@@ -2474,6 +2483,8 @@ export default function App() {
           onChangeAxisConstraint={store.setAxisConstraint}
           onToggleProjection={store.setProjection}
           onToggleXray={store.toggleXrayDisplayMode}
+          onSelectDisplayMode={store.setDisplayMode}
+          onToggleWireframeOverlay={store.toggleWireframeOverlay}
           onToggleFaceOrientation={store.toggleFaceOrientation}
           onToggleGrid={() =>
             store.updateSettings({ showGrid: !store.settings.showGrid })
@@ -2584,6 +2595,7 @@ export default function App() {
               projection={store.projection}
               displayMode={store.settings.displayMode}
               xrayTransparency={store.settings.xrayTransparency}
+              showWireframeOverlay={Boolean(store.settings.showWireframeOverlay)}
               showFaceOrientation={Boolean(store.settings.showFaceOrientation)}
               showGrid={store.settings.showGrid}
               showAxes={store.settings.showAxes}
@@ -2643,6 +2655,7 @@ export default function App() {
               onToggleXray={store.toggleXrayDisplayMode}
               onSelectDisplayMode={store.setDisplayMode}
               onChangeXrayTransparency={store.setXrayTransparency}
+              onToggleWireframeOverlay={store.toggleWireframeOverlay}
               onToggleFaceOrientation={store.toggleFaceOrientation}
               onToggleGrid={() =>
                 store.updateSettings({ showGrid: !store.settings.showGrid })

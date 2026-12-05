@@ -15,6 +15,7 @@ import {
   validateProceduralNodeGraph,
 } from './nodeGraphTypes';
 import { evaluateMathOperationValue, evaluateProceduralNodeGraph } from './evaluateNodeGraph';
+import { realizeProceduralInstanceBatches } from './instanceUtils';
 import { normalizeProjectHierarchy } from '../project/hierarchy';
 import { EditableMesh } from '../mesh/EditableMesh';
 import { createCubeMesh } from '../mesh/primitives';
@@ -646,6 +647,315 @@ describe('LOOPA Nodes procedural engine & graph validation', () => {
     expect(restoredPg.inputs.map((i) => i.id)).toEqual(['radius', 'subdivisions']);
     expect(restoredMath.params.operation).toBe('sqrt');
     expect(restoredMath.inputs.map((i) => i.id)).toEqual(['a']);
+  });
+
+  it('evaluates Seleccionar Elementos across vertex/edge/face domains with index, range, invert, and Boolean masks wired to Extrude, Delete Geometry, and Set Position', () => {
+    // 1. Cube has 8 vertices, 12 edges, 6 faces.
+    // Select single face index 0 -> Extrude Mesh (only 1 face extruded -> 6 - 1 + 5 = 10 faces)
+    const cube = createProceduralNode('cube', { x: 0, y: 0 }, 'c1');
+    const selFace = createProceduralNode('geometry_selection', { x: 180, y: 0 }, 'sf');
+    selFace.params = {
+      ...selFace.params,
+      domain: 'face',
+      mode: 'index',
+      index: 0,
+      invert: false,
+    };
+    const extrude = createProceduralNode('extrude_mesh', { x: 380, y: 0 }, 'ex');
+    extrude.params = { distance: 0.5, individual: true, axis: 'normal' };
+    const out = createProceduralNode('group_output', { x: 580, y: 0 }, 'out');
+
+    let gExtrude: ProceduralNodeGraph = { nodes: [cube, selFace, extrude, out], links: [] };
+    gExtrude = wire(gExtrude, 'c1', 'geometry', 'sf', 'geometry');
+    gExtrude = wire(gExtrude, 'sf', 'geometry', 'ex', 'geometry');
+    gExtrude = wire(gExtrude, 'sf', 'selection', 'ex', 'selection');
+    gExtrude = wire(gExtrude, 'ex', 'geometry', 'out', 'geometry');
+
+    const resExSingle = evaluateProceduralNodeGraph(gExtrude);
+    expect(resExSingle.ok).toBe(true);
+    expect(resExSingle.faceCount).toBe(10); // 1 extruded face adds 4 side quads
+
+    // Invert selection -> 5 of 6 faces extruded -> 6 + 5*4 = 26 faces (individual)
+    selFace.params.invert = true;
+    const resExInv = evaluateProceduralNodeGraph(gExtrude);
+    expect(resExInv.ok).toBe(true);
+    expect(resExInv.faceCount).toBe(26);
+
+    // Verify pass-through preserves original topology & real index count when wired directly to Group Output
+    let gPass: ProceduralNodeGraph = { nodes: [cube, selFace, out], links: [] };
+    gPass = wire(gPass, 'c1', 'geometry', 'sf', 'geometry');
+    gPass = wire(gPass, 'sf', 'geometry', 'out', 'geometry');
+    const resPass = evaluateProceduralNodeGraph(gPass);
+    expect(resPass.ok).toBe(true);
+    expect(resPass.vertexCount).toBe(8);
+    expect(resPass.faceCount).toBe(6);
+
+    // 2. Range selection + Delete Geometry (only_faces vs all)
+    const selRange = createProceduralNode('geometry_selection', { x: 180, y: 0 }, 'sr');
+    selRange.params = {
+      domain: 'face',
+      mode: 'range',
+      range_start: 0,
+      range_end: 1,
+      invert: false,
+      mask: true,
+    };
+    const del = createProceduralNode('delete_geometry', { x: 380, y: 0 }, 'del');
+    del.params = { domain: 'auto', delete_mode: 'only_faces' };
+    let gDel: ProceduralNodeGraph = { nodes: [cube, selRange, del, out], links: [] };
+    gDel = wire(gDel, 'c1', 'geometry', 'sr', 'geometry');
+    gDel = wire(gDel, 'sr', 'geometry', 'del', 'geometry');
+    gDel = wire(gDel, 'sr', 'selection', 'del', 'selection');
+    gDel = wire(gDel, 'del', 'geometry', 'out', 'geometry');
+
+    const resDelOnlyFaces = evaluateProceduralNodeGraph(gDel);
+    expect(resDelOnlyFaces.ok).toBe(true);
+    expect(resDelOnlyFaces.faceCount).toBe(4);
+    expect(resDelOnlyFaces.vertexCount).toBe(8);
+
+    // Deleting vertices by index (vertex 0 & 1) removes all incident faces
+    selRange.params = {
+      domain: 'vertex',
+      mode: 'range',
+      range_start: 0,
+      range_end: 1,
+      invert: false,
+      mask: true,
+    };
+    const resDelVerts = evaluateProceduralNodeGraph(gDel);
+    expect(resDelVerts.ok).toBe(true);
+    expect(resDelVerts.vertexCount).toBe(6);
+    expect(resDelVerts.faceCount).toBeLessThan(6);
+
+    // Deleting edges by index
+    selRange.params = {
+      domain: 'edge',
+      mode: 'index',
+      index: 0,
+      range_start: 0,
+      range_end: 0,
+      invert: false,
+      mask: true,
+    };
+    const resDelEdge = evaluateProceduralNodeGraph(gDel);
+    expect(resDelEdge.ok).toBe(true);
+    expect(resDelEdge.mesh!.edges.length).toBeLessThan(12);
+
+    // 3. Set Position with vertex range selection (vertices 0..3 move +3 on Y; 4..7 untouched)
+    const selVertRange = createProceduralNode('geometry_selection', { x: 200, y: 0 }, 'svr');
+    selVertRange.params = {
+      domain: 'vertex',
+      mode: 'range',
+      range_start: 0,
+      range_end: 3,
+      invert: false,
+      mask: true,
+    };
+    const setPos = createProceduralNode('set_position', { x: 600, y: 0 }, 'sp');
+    setPos.params = { offset: [0, 3, 0], strength: 1 };
+
+    let gSetPos: ProceduralNodeGraph = {
+      nodes: [cube, selVertRange, setPos, out],
+      links: [],
+    };
+    gSetPos = wire(gSetPos, 'c1', 'geometry', 'svr', 'geometry');
+    gSetPos = wire(gSetPos, 'svr', 'geometry', 'sp', 'geometry');
+    gSetPos = wire(gSetPos, 'svr', 'selection', 'sp', 'selection');
+    gSetPos = wire(gSetPos, 'sp', 'geometry', 'out', 'geometry');
+
+    const resSetPos = evaluateProceduralNodeGraph(gSetPos);
+    expect(resSetPos.ok).toBe(true);
+    const movedVertCount = resSetPos.mesh!.vertices.filter((v) => v.position[1] > 1.5).length;
+    expect(movedVertCount).toBe(4);
+
+    // Also test Boolean mask chaining from Object Info -> Separate XYZ -> Math Compare -> Seleccionar Elementos -> Set Position
+    const refCubeObj: SceneObjectData = {
+      id: 'ref_sel_obj',
+      name: 'RefSelCube',
+      objectType: 'mesh',
+      primitiveType: 'cube',
+      collectionId: 'col_1',
+      mesh: createCubeMesh(1).toJSON(),
+      transform: { position: [0, 0.5, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      visible: true,
+      locked: false,
+      shading: 'flat',
+      modifiers: [],
+    };
+    const objInfo = createProceduralNode('object_info', { x: 0, y: 180 }, 'oi');
+    objInfo.params = { targetObjectId: 'ref_sel_obj', as_instance: false };
+    const sepNode = createProceduralNode('separate_xyz', { x: 140, y: 180 }, 'sep');
+    const cmpNode = createProceduralNode('math', { x: 280, y: 180 }, 'cmp');
+    cmpNode.params = { operation: 'compare', a: 0, b: 0.5, epsilon: 0.05 };
+    const selMask = createProceduralNode('geometry_selection', { x: 420, y: 0 }, 'sm');
+    selMask.params = { domain: 'vertex', mode: 'mask', invert: false, mask: true };
+
+    let gMaskPos: ProceduralNodeGraph = {
+      nodes: [cube, objInfo, sepNode, cmpNode, selMask, setPos, out],
+      links: [],
+    };
+    gMaskPos = wire(gMaskPos, 'oi', 'location', 'sep', 'vector');
+    gMaskPos = wire(gMaskPos, 'sep', 'y', 'cmp', 'a');
+    gMaskPos = wire(gMaskPos, 'c1', 'geometry', 'sm', 'geometry');
+    gMaskPos = wire(gMaskPos, 'cmp', 'value', 'sm', 'mask');
+    gMaskPos = wire(gMaskPos, 'sm', 'geometry', 'sp', 'geometry');
+    gMaskPos = wire(gMaskPos, 'sm', 'selection', 'sp', 'selection');
+    gMaskPos = wire(gMaskPos, 'sp', 'geometry', 'out', 'geometry');
+
+    const resMaskPos = evaluateProceduralNodeGraph(gMaskPos, [], [refCubeObj]);
+    expect(resMaskPos.ok).toBe(true);
+    expect(resMaskPos.mesh!.vertices.filter((v) => v.position[1] > 1.5)).toHaveLength(8);
+
+    // Chaining Seleccionar Elementos -> Seleccionar Elementos (range 0..3 masked by index 2)
+    const selOuter = createProceduralNode('geometry_selection', { x: 200, y: 0 }, 'so');
+    selOuter.params = { domain: 'vertex', mode: 'range', range_start: 0, range_end: 3, invert: false };
+    const selInner = createProceduralNode('geometry_selection', { x: 380, y: 0 }, 'si');
+    selInner.params = { domain: 'vertex', mode: 'index', index: 2, invert: false };
+    let gChainSel: ProceduralNodeGraph = { nodes: [cube, selOuter, selInner, setPos, out], links: [] };
+    gChainSel = wire(gChainSel, 'c1', 'geometry', 'so', 'geometry');
+    gChainSel = wire(gChainSel, 'so', 'geometry', 'si', 'geometry');
+    gChainSel = wire(gChainSel, 'so', 'selection', 'si', 'mask');
+    gChainSel = wire(gChainSel, 'si', 'geometry', 'sp', 'geometry');
+    gChainSel = wire(gChainSel, 'si', 'selection', 'sp', 'selection');
+    gChainSel = wire(gChainSel, 'sp', 'geometry', 'out', 'geometry');
+    const resChainSel = evaluateProceduralNodeGraph(gChainSel);
+    expect(resChainSel.ok).toBe(true);
+    // Only vertex #2 moved up by +3
+    expect(resChainSel.mesh!.vertices.filter((v) => v.position[1] > 1.5)).toHaveLength(1);
+  });
+
+  it('evaluates Array with linear/radial distributions, progressive transform, lightweight instancing, chaining, and realization', () => {
+    const cube = createProceduralNode('cube', { x: 0, y: 0 }, 'c1');
+    const arr = createProceduralNode('array', { x: 200, y: 0 }, 'arr');
+    arr.params = {
+      mode: 'linear',
+      count: 4,
+      offset: [2, 0, 0],
+      spacing: 0.5,
+      rotation: [0, 15, 0],
+      scale: [1, 1.2, 1],
+      use_instances: true,
+    };
+    const out = createProceduralNode('group_output', { x: 440, y: 0 }, 'out');
+
+    // 1. Linear Instanced Array -> keeps 1 prototype, 4 transforms
+    let gLin: ProceduralNodeGraph = { nodes: [cube, arr, out], links: [] };
+    gLin = wire(gLin, 'c1', 'geometry', 'arr', 'geometry');
+    gLin = wire(gLin, 'arr', 'geometry', 'out', 'geometry');
+
+    const resLin = evaluateProceduralNodeGraph(gLin);
+    expect(resLin.ok).toBe(true);
+    expect(resLin.isInstanced).toBe(true);
+    expect(resLin.instanceBatches).toHaveLength(1);
+    expect(resLin.instanceBatches![0].transforms).toHaveLength(4);
+    expect(resLin.instanceBatches![0].mesh.vertices).toHaveLength(8); // single shared prototype
+    // Copy 2 at i=2: offset=(2+0.5)*2 = 5, rotY = 30, scaleY = 1.44
+    const t2 = resLin.instanceBatches![0].transforms[2];
+    expect(t2.position[0]).toBeCloseTo(5, 4);
+    expect(t2.rotation[1]).toBeCloseTo(30, 3);
+    expect(t2.scale[1]).toBeCloseTo(1.44, 4);
+
+    // 2. Radial Array (full 360 around Y axis with align_to_center)
+    arr.params = {
+      mode: 'radial',
+      count: 6,
+      offset: [0, 0, 0],
+      spacing: 0,
+      radius: 4,
+      angle: 360,
+      axis: 'y',
+      align_to_center: true,
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      use_instances: true,
+    };
+    const resRad = evaluateProceduralNodeGraph(gLin);
+    expect(resRad.ok).toBe(true);
+    expect(resRad.isInstanced).toBe(true);
+    expect(resRad.instanceBatches![0].transforms).toHaveLength(6);
+    // Copy 0 at (4,0,0), Copy 3 at (-4,0,0)
+    expect(resRad.instanceBatches![0].transforms[0].position[0]).toBeCloseTo(4, 4);
+    expect(resRad.instanceBatches![0].transforms[3].position[0]).toBeCloseTo(-4, 4);
+
+    // 3. Chained Array -> Array -> Transform Geometry -> Set Material -> Join Geometry -> Realize Instances
+    const arr2 = createProceduralNode('array', { x: 360, y: 0 }, 'arr2');
+    arr2.params = {
+      mode: 'linear',
+      count: 3,
+      offset: [0, 3, 0],
+      spacing: 0,
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      use_instances: true,
+    };
+    const tr = createProceduralNode('transform_geometry', { x: 520, y: 0 }, 'tr');
+    tr.params = { translation: [0, 1, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
+    const realize = createProceduralNode('realize_instances', { x: 700, y: 0 }, 'rlz');
+
+    let gChainInst: ProceduralNodeGraph = { nodes: [cube, arr, arr2, tr, out], links: [] };
+    gChainInst = wire(gChainInst, 'c1', 'geometry', 'arr', 'geometry');
+    gChainInst = wire(gChainInst, 'arr', 'geometry', 'arr2', 'geometry');
+    gChainInst = wire(gChainInst, 'arr2', 'geometry', 'tr', 'geometry');
+    gChainInst = wire(gChainInst, 'tr', 'geometry', 'out', 'geometry');
+
+    const resChainInst = evaluateProceduralNodeGraph(gChainInst);
+    expect(resChainInst.ok).toBe(true);
+    expect(resChainInst.isInstanced).toBe(true);
+    expect(resChainInst.instanceBatches![0].transforms).toHaveLength(18); // 6 * 3 instances
+
+    // Realize Instances converts 18 cube instances -> 18 * 8 = 144 vertices, 18 * 6 = 108 faces real mesh
+    let gRealized: ProceduralNodeGraph = { nodes: [cube, arr, arr2, tr, realize, out], links: [] };
+    gRealized = wire(gRealized, 'c1', 'geometry', 'arr', 'geometry');
+    gRealized = wire(gRealized, 'arr', 'geometry', 'arr2', 'geometry');
+    gRealized = wire(gRealized, 'arr2', 'geometry', 'tr', 'geometry');
+    gRealized = wire(gRealized, 'tr', 'geometry', 'rlz', 'geometry');
+    gRealized = wire(gRealized, 'rlz', 'geometry', 'out', 'geometry');
+
+    const resRealized = evaluateProceduralNodeGraph(gRealized);
+    expect(resRealized.ok).toBe(true);
+    expect(resRealized.isInstanced).toBeUndefined();
+    expect(resRealized.vertexCount).toBe(144);
+    expect(resRealized.faceCount).toBe(108);
+
+    // Direct store-bake helper realizes batches cleanly
+    const baked = realizeProceduralInstanceBatches(resChainInst.instanceBatches!);
+    expect(baked.realizedCount).toBe(18);
+    expect(baked.mesh.vertices).toHaveLength(144);
+
+    // 4. Normalization classifies procedural_instance for Array with use_instances=true
+    const normInst = normalizeProjectHierarchy({
+      id: 'proj_array_inst',
+      name: 'Array Instanced',
+      createdAt: 1,
+      updatedAt: 1,
+      activeSceneId: 's1',
+      scenes: [
+        {
+          id: 's1',
+          name: 'Scene',
+          activeCollectionId: 'col1',
+          collections: [{ id: 'col1', name: 'Col', parentId: null, expanded: true }],
+          objects: [
+            {
+              id: 'obj_arr',
+              name: 'Array Cube',
+              objectType: 'mesh',
+              primitiveType: 'cube',
+              collectionId: 'col1',
+              mesh: resChainInst.mesh!,
+              proceduralInstanceBatches: resChainInst.instanceBatches,
+              transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+              visible: true,
+              locked: false,
+              shading: 'flat',
+              modifiers: [],
+              proceduralNodeGraph: gChainInst,
+            },
+          ],
+        },
+      ],
+    });
+    expect(normInst.scenes![0].objects[0].geometryOrigin).toBe('procedural_instance');
   });
 });
 

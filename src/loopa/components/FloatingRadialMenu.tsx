@@ -60,6 +60,7 @@ import {
   DISPLAY_MODES,
   getXrayDescriptor,
   ShadingModeIcon,
+  WireframeOverlayIcon,
   XRAY_PRESETS,
 } from './ViewportDisplaySelector';
 
@@ -96,6 +97,7 @@ export interface FloatingRadialMenuProps {
   projection: CameraProjection;
   displayMode?: ViewportDisplayMode;
   xrayTransparency?: number;
+  showWireframeOverlay?: boolean;
   xrayEditMode: boolean;
   showFaceOrientation: boolean;
   showGrid: boolean;
@@ -149,6 +151,7 @@ export interface FloatingRadialMenuProps {
   onToggleXray: () => void;
   onSelectDisplayMode?: (mode: ViewportDisplayMode) => void;
   onChangeXrayTransparency?: (value: number) => void;
+  onToggleWireframeOverlay?: () => void;
   onToggleFaceOrientation: () => void;
   onToggleGrid: () => void;
   onToggleAxes?: () => void;
@@ -256,6 +259,7 @@ export const FloatingRadialMenu: React.FC<FloatingRadialMenuProps> = ({
   projection,
   displayMode = 'solid',
   xrayTransparency = 50,
+  showWireframeOverlay = false,
   xrayEditMode,
   showFaceOrientation,
   showGrid,
@@ -298,6 +302,7 @@ export const FloatingRadialMenu: React.FC<FloatingRadialMenuProps> = ({
   onToggleXray,
   onSelectDisplayMode,
   onChangeXrayTransparency,
+  onToggleWireframeOverlay,
   onToggleFaceOrientation,
   onToggleGrid,
   onToggleAxes,
@@ -1961,32 +1966,50 @@ export const FloatingRadialMenu: React.FC<FloatingRadialMenuProps> = ({
               {DISPLAY_MODES.map((mode) => {
                 const isActive = !mode.disabled && displayMode === mode.id;
                 return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    disabled={Boolean(mode.disabled)}
-                    onClick={() => {
-                      if (mode.disabled) return;
-                      onSelectDisplayMode?.(mode.id);
-                    }}
-                    className={`w-full min-h-[36px] px-2.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 text-left transition-colors ${
-                      mode.disabled
-                        ? 'opacity-50 cursor-not-allowed text-[#7e8592]'
-                        : isActive
-                          ? 'bg-[#2c313b] border border-[#5ecd6e]/65 text-[#5ecd6e]'
-                          : 'hover:bg-[#252932] text-[#e4e6eb] border border-transparent'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <ShadingModeIcon mode={mode.id} active={isActive} />
-                      <span className="truncate">{mode.label}</span>
-                    </span>
-                    {mode.disabled ? (
-                      <Lock className="w-3 h-3 shrink-0" />
-                    ) : isActive ? (
-                      <Check className="w-3.5 h-3.5 text-[#5ecd6e] shrink-0" />
-                    ) : null}
-                  </button>
+                  <div key={mode.id} className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={Boolean(mode.disabled)}
+                      onClick={() => {
+                        if (mode.disabled) return;
+                        onSelectDisplayMode?.(mode.id);
+                      }}
+                      className={`flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 text-left transition-colors ${
+                        mode.disabled
+                          ? 'opacity-50 cursor-not-allowed text-[#7e8592]'
+                          : isActive
+                            ? 'bg-[#2c313b] border border-[#5ecd6e]/65 text-[#5ecd6e]'
+                            : 'hover:bg-[#252932] text-[#e4e6eb] border border-transparent'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <ShadingModeIcon mode={mode.id} active={isActive} />
+                        <span className="truncate">{mode.label}</span>
+                      </span>
+                      {mode.disabled ? (
+                        <Lock className="w-3 h-3 shrink-0" />
+                      ) : isActive ? (
+                        <Check className="w-3.5 h-3.5 text-[#5ecd6e] shrink-0" />
+                      ) : null}
+                    </button>
+
+                    {mode.id === 'solid' && onToggleWireframeOverlay && (
+                      <button
+                        type="button"
+                        aria-pressed={showWireframeOverlay}
+                        onClick={onToggleWireframeOverlay}
+                        title="Wireframe sobre sólido"
+                        className={`min-h-[36px] px-2 rounded-lg border text-[11px] font-medium flex items-center gap-1 shrink-0 transition-colors ${
+                          showWireframeOverlay
+                            ? 'bg-[#1a2c3d] border-[#38bdf8]/75 text-[#7dd3fc]'
+                            : 'bg-[#1e2128] hover:bg-[#252932] border-[#2d323e] text-[#9ca3af] hover:text-white'
+                        }`}
+                      >
+                        <WireframeOverlayIcon active={showWireframeOverlay} />
+                        <span>Aristas</span>
+                      </button>
+                    )}
+                  </div>
                 );
               })}
 

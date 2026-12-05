@@ -187,6 +187,7 @@ import {
   ProceduralNodeGraph,
 } from '../core/nodes/nodeGraphTypes';
 import { evaluateProceduralNodeGraph } from '../core/nodes/evaluateNodeGraph';
+import { realizeProceduralInstanceBatches } from '../core/nodes/instanceUtils';
 import { subscribeCustomNodeRuntime } from '../core/nodes/customNodeRuntime';
 import { subscribeCustomNodeRegistry } from '../core/nodes/customNodeRegistry';
 import { isCustomNodeType } from '../core/nodes/customNodeTypes';
@@ -3610,6 +3611,9 @@ export function useModelerStore() {
                 ...o,
                 proceduralNodeGraph: normalizedGraph,
                 mesh: nextMesh,
+                proceduralInstanceBatches: evaluation.isInstanced
+                  ? evaluation.instanceBatches
+                  : undefined,
                 proceduralErrors: evaluation.errors,
                 ...(resolvedMat
                   ? {
@@ -3677,17 +3681,24 @@ export function useModelerStore() {
               (isPendingWorker && o.mesh ? o.mesh : new EditableMesh().toJSON());
             const prevErrJson = JSON.stringify(o.proceduralErrors ?? []);
             const nextErrJson = JSON.stringify(evaluation.errors);
+            const nextBatches = evaluation.isInstanced
+              ? evaluation.instanceBatches
+              : undefined;
+            const sameBatches =
+              JSON.stringify(o.proceduralInstanceBatches ?? []) ===
+              JSON.stringify(nextBatches ?? []);
             const sameVerts =
               o.mesh?.vertices?.length === nextMesh.vertices?.length &&
               o.mesh?.faces?.length === nextMesh.faces?.length &&
               JSON.stringify(o.mesh) === JSON.stringify(nextMesh);
-            if (sameVerts && prevErrJson === nextErrJson) {
+            if (sameVerts && prevErrJson === nextErrJson && sameBatches) {
               return o;
             }
             changed = true;
             const nextObj: SceneObjectData = {
               ...o,
               mesh: nextMesh,
+              proceduralInstanceBatches: nextBatches,
               proceduralErrors: evaluation.errors,
             };
             return {
@@ -3760,6 +3771,9 @@ export function useModelerStore() {
         },
         mesh: fallbackMesh,
         proceduralNodeGraph: normalizedGraph,
+        proceduralInstanceBatches: evaluation.isInstanced
+          ? evaluation.instanceBatches
+          : undefined,
         proceduralErrors: evaluation.errors,
         geometryVersion: 1,
         transformVersion: 1,
@@ -5128,6 +5142,23 @@ export function useModelerStore() {
     });
   }, [showToast]);
 
+  const toggleWireframeOverlay = useCallback(() => {
+    setSettings((prev) => {
+      const nextValue = !prev.showWireframeOverlay;
+      const next: ModelerSettings = {
+        ...prev,
+        showWireframeOverlay: nextValue,
+      };
+      saveSettingsLocally(next);
+      showToast(
+        nextValue
+          ? 'Wireframe sobre sólido activado'
+          : 'Wireframe sobre sólido desactivado',
+      );
+      return next;
+    });
+  }, [showToast]);
+
   const updateProportionalSettings = useCallback(
     (patch: Partial<ProportionalEditingSettings>) => {
       setSettings((prev) => {
@@ -5925,6 +5956,97 @@ export function useModelerStore() {
       markTimelapseOp,
       pushHistory,
       sceneTransformRefs,
+      selectedObjectId,
+      showToast,
+      workMode,
+    ],
+  );
+
+  const applyProceduralNodesModifier = useCallback(
+    (objectId: string) => {
+      const target = activeObjects.find((o) => o.id === objectId);
+      if (!target || target.objectType !== 'mesh') return;
+      if (target.locked) {
+        showToast('Desbloquea el objeto antes de aplicar Geometry Nodes');
+        return;
+      }
+      const owner = target.proceduralNodeGraph
+        ? target
+        : resolveInstanceSourceObject(target, activeObjects);
+      const graph = owner.proceduralNodeGraph;
+      if (!graph) {
+        showToast('El objeto no tiene un grafo de Geometry Nodes activo');
+        return;
+      }
+
+      setOperatorSession(null);
+      const mats = project.materials ?? projectMaterials;
+      const evaluation = evaluateProceduralNodeGraph(graph, mats, activeObjects, {
+        ownerObjectId: owner.id,
+      });
+      const realizedFromInstances =
+        evaluation.isInstanced &&
+        evaluation.instanceBatches &&
+        evaluation.instanceBatches.length > 0
+          ? realizeProceduralInstanceBatches(evaluation.instanceBatches).mesh
+          : null;
+      const bakedMesh =
+        realizedFromInstances ?? evaluation.mesh ?? target.mesh ?? owner.mesh;
+      const resolvedMat = evaluation.materialId
+        ? mats.find((m) => m.id === evaluation.materialId)
+        : undefined;
+
+      pushHistory(makeSnapshot());
+      markTimelapseOp('apply_modifier', 'Aplicar Geometry Nodes a malla');
+
+      setProject((p) =>
+        updateActiveScene(p, (scene) => {
+          const currentMats = p.materials ?? projectMaterials;
+          const updatedScene: SceneData = {
+            ...scene,
+            objects: scene.objects.map((o) => {
+              if (o.id !== objectId || o.objectType !== 'mesh') return o;
+              const nextObj: SceneObjectData = {
+                ...o,
+                mesh: bakedMesh,
+                proceduralNodeGraph: undefined,
+                proceduralInstanceBatches: undefined,
+                proceduralErrors: undefined,
+                instanceSourceId: undefined,
+                geometryOrigin: 'original',
+                ...(resolvedMat
+                  ? {
+                      materialId: resolvedMat.id,
+                      material: toMaterialSlot(resolvedMat),
+                    }
+                  : {}),
+              };
+              return nextObj;
+            }),
+          };
+          return applyObjectVersionsAndSyncProcedural(
+            updatedScene,
+            [objectId],
+            { geometry: true },
+            currentMats,
+          ).nextScene;
+        }),
+      );
+      savedEditSelectionsRef.current.delete(objectId);
+      if (workMode === 'edit' && selectedObjectId === objectId) {
+        setSelectedComponentIds(new Set());
+      }
+      setHasUnsavedChanges(true);
+      setMeshRevision((r) => r + 1);
+      showToast('Geometry Nodes aplicado — convertido a malla editable');
+    },
+    [
+      activeObjects,
+      makeSnapshot,
+      markTimelapseOp,
+      project.materials,
+      projectMaterials,
+      pushHistory,
       selectedObjectId,
       showToast,
       workMode,
@@ -8125,6 +8247,7 @@ export function useModelerStore() {
     setDisplayMode,
     setXrayTransparency,
     toggleXrayDisplayMode,
+    toggleWireframeOverlay,
     toggleFaceOrientation,
     updateProportionalSettings,
     toggleProportionalEditing,
@@ -8150,6 +8273,7 @@ export function useModelerStore() {
     reorderModifier,
     removeModifier,
     applyModifier,
+    applyProceduralNodesModifier,
     startEditOperator,
     updateOperatorConfig,
     switchMergeOperator,

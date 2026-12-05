@@ -44,6 +44,10 @@ export type NativeProceduralNodeType =
   | 'join_geometry'
   | 'subdivide_mesh'
   | 'extrude_mesh'
+  | 'geometry_selection'
+  | 'delete_geometry'
+  | 'array'
+  | 'realize_instances'
   | 'instance_on_points'
   | 'distribute_points_on_faces'
   | 'set_material'
@@ -553,6 +557,75 @@ export function getPrimitiveGeneratorMeta(kind: unknown): {
   }
 }
 
+export function getGeometrySelectionMeta(mode: unknown): {
+  mode: 'index' | 'range' | 'mask';
+  inputs: ProceduralSocketDefinition[];
+  outputs: ProceduralSocketDefinition[];
+} {
+  const normalizedMode: 'index' | 'range' | 'mask' =
+    mode === 'range' || mode === 'mask' ? mode : 'index';
+
+  const modeInputs: ProceduralSocketDefinition[] =
+    normalizedMode === 'index'
+      ? [{ id: 'index', name: 'Index', type: 'integer', defaultValue: 0 }]
+      : normalizedMode === 'range'
+        ? [
+            { id: 'range_start', name: 'Range Start', type: 'integer', defaultValue: 0 },
+            { id: 'range_end', name: 'Range End', type: 'integer', defaultValue: 2 },
+          ]
+        : [];
+
+  return {
+    mode: normalizedMode,
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'mask', name: 'Boolean', type: 'boolean', defaultValue: true },
+      ...modeInputs,
+      { id: 'invert', name: 'Invert', type: 'boolean', defaultValue: false },
+    ],
+    outputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'selection', name: 'Selection', type: 'boolean' },
+    ],
+  };
+}
+
+export function getArrayNodeMeta(mode: unknown): {
+  mode: 'linear' | 'radial';
+  inputs: ProceduralSocketDefinition[];
+  outputs: ProceduralSocketDefinition[];
+} {
+  const normalizedMode: 'linear' | 'radial' =
+    mode === 'radial' ? 'radial' : 'linear';
+
+  const radialInputs: ProceduralSocketDefinition[] =
+    normalizedMode === 'radial'
+      ? [
+          { id: 'radius', name: 'Radius', type: 'float', defaultValue: 3.0 },
+          { id: 'angle', name: 'Angle', type: 'float', defaultValue: 360 },
+        ]
+      : [];
+
+  return {
+    mode: normalizedMode,
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'count', name: 'Count', type: 'integer', defaultValue: 4 },
+      {
+        id: 'offset',
+        name: 'Offset',
+        type: 'vector',
+        defaultValue: normalizedMode === 'radial' ? [0, 0, 0] : [2.2, 0, 0],
+      },
+      { id: 'spacing', name: 'Spacing', type: 'float', defaultValue: 0 },
+      ...radialInputs,
+      { id: 'rotation', name: 'Rotation', type: 'vector', defaultValue: [0, 0, 0] },
+      { id: 'scale', name: 'Scale', type: 'vector', defaultValue: [1, 1, 1] },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+  };
+}
+
 export const PROCEDURAL_NODE_DEFINITIONS: ProceduralNodeDefinition[] = [
   {
     type: 'cube',
@@ -677,9 +750,10 @@ export const PROCEDURAL_NODE_DEFINITIONS: ProceduralNodeDefinition[] = [
     type: 'set_position',
     title: 'Set Position',
     category: 'transform',
-    description: 'Establece o desplaza posiciones de vértices mediante vectores o campos.',
+    description: 'Establece o desplaza posiciones de vértices mediante vectores, campos o selección.',
     inputs: [
       { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'selection', name: 'Selection', type: 'boolean', defaultValue: true },
       { id: 'position', name: 'Position', type: 'vector' },
       { id: 'offset', name: 'Offset', type: 'vector', defaultValue: [0, 0, 0] },
     ],
@@ -714,14 +788,74 @@ export const PROCEDURAL_NODE_DEFINITIONS: ProceduralNodeDefinition[] = [
     type: 'extrude_mesh',
     title: 'Extrude Mesh',
     category: 'operations',
-    description: 'Extruye las caras de la malla generando nuevas caras laterales.',
+    description: 'Extruye vértices, aristas o caras seleccionadas generando nueva topología.',
     inputs: [
       { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'selection', name: 'Selection', type: 'boolean', defaultValue: true },
       { id: 'distance', name: 'Offset Scale', type: 'float', defaultValue: 0.35 },
       { id: 'individual', name: 'Individual', type: 'boolean', defaultValue: true },
     ],
     outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
     defaultParams: { distance: 0.35, individual: true, axis: 'normal' },
+  },
+  {
+    type: 'geometry_selection',
+    title: 'Seleccionar Elementos',
+    category: 'operations',
+    description: 'Selecciona vértices, aristas o caras por índice, rango o máscara booleana e invierte la selección.',
+    inputs: getGeometrySelectionMeta('index').inputs,
+    outputs: getGeometrySelectionMeta('index').outputs,
+    defaultParams: {
+      domain: 'face',
+      mode: 'index',
+      index: 0,
+      range_start: 0,
+      range_end: 2,
+      invert: false,
+      mask: true,
+    },
+  },
+  {
+    type: 'delete_geometry',
+    title: 'Delete Geometry',
+    category: 'operations',
+    description: 'Elimina vértices, aristas o caras de la malla según la máscara de selección.',
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'selection', name: 'Selection', type: 'boolean', defaultValue: true },
+    ],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: { domain: 'auto', delete_mode: 'all' },
+  },
+  {
+    type: 'array',
+    title: 'Array',
+    category: 'distribution',
+    description: 'Repite geometría con distribución lineal o radial mediante instancias ligeras.',
+    inputs: getArrayNodeMeta('linear').inputs,
+    outputs: getArrayNodeMeta('linear').outputs,
+    defaultParams: {
+      mode: 'linear',
+      count: 4,
+      offset: [2.2, 0, 0],
+      spacing: 0,
+      radius: 3.0,
+      angle: 360,
+      axis: 'z',
+      align_to_center: true,
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      use_instances: true,
+    },
+  },
+  {
+    type: 'realize_instances',
+    title: 'Realize Instances',
+    category: 'distribution',
+    description: 'Convierte instancias ligeras (por ejemplo de Array) en una malla real unificada.',
+    inputs: [{ id: 'geometry', name: 'Instances', type: 'geometry' }],
+    outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
+    defaultParams: {},
   },
   {
     type: 'distribute_points_on_faces',
@@ -953,6 +1087,22 @@ export function resolveDynamicProceduralNodeDefinition(
       outputs: meta.outputs,
     };
   }
+  if (baseDef.type === 'geometry_selection') {
+    const meta = getGeometrySelectionMeta(params?.mode);
+    return {
+      ...baseDef,
+      inputs: meta.inputs,
+      outputs: meta.outputs,
+    };
+  }
+  if (baseDef.type === 'array') {
+    const meta = getArrayNodeMeta(params?.mode);
+    return {
+      ...baseDef,
+      inputs: meta.inputs,
+      outputs: meta.outputs,
+    };
+  }
   return baseDef;
 }
 
@@ -1101,6 +1251,16 @@ export const PROCEDURAL_NUMERIC_PARAM_SPECS: Record<string, ProceduralNumericPar
   'primitive_generator.start_position': { min: -20, max: 20, step: 0.05, decimals: 2 },
   'primitive_generator.end_position': { min: -20, max: 20, step: 0.05, decimals: 2 },
   'primitive_generator.count': { min: 2, max: 128, step: 1, decimals: 0, clampMin: 2, clampMax: 256 },
+  'geometry_selection.index': { min: 0, max: 200, step: 1, decimals: 0, clampMin: 0 },
+  'geometry_selection.range_start': { min: 0, max: 200, step: 1, decimals: 0, clampMin: 0 },
+  'geometry_selection.range_end': { min: 0, max: 200, step: 1, decimals: 0, clampMin: 0 },
+  'array.count': { min: 1, max: 64, step: 1, decimals: 0, clampMin: 0, clampMax: 500 },
+  'array.offset': { min: -20, max: 20, step: 0.05, decimals: 2 },
+  'array.spacing': { min: -10, max: 20, step: 0.05, decimals: 2 },
+  'array.radius': { min: 0, max: 25, step: 0.05, decimals: 2, clampMin: 0 },
+  'array.angle': { min: -360, max: 360, step: 1, decimals: 1 },
+  'array.rotation': { min: -180, max: 180, step: 1, decimals: 1 },
+  'array.scale': { min: 0.1, max: 3, step: 0.05, decimals: 2 },
 };
 
 export function getProceduralNumericParamSpec(

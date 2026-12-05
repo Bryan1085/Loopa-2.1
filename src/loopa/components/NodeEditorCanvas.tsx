@@ -53,6 +53,16 @@ import {
 import { subscribeCustomNodeRuntime } from '../core/nodes/customNodeRuntime';
 import { extractCustomNodeId, isCustomNodeType } from '../core/nodes/customNodeTypes';
 import { evaluateProceduralNodeGraph } from '../core/nodes/evaluateNodeGraph';
+import {
+  normalizeArrayAxis,
+  normalizeArrayDistributionMode,
+} from '../core/nodes/instanceUtils';
+import {
+  normalizeDeleteGeometryDomain,
+  normalizeDeleteGeometryMode,
+  normalizeGeometrySelectionDomain,
+  normalizeGeometrySelectionMode,
+} from '../core/nodes/selectionUtils';
 import type {
   MaterialAsset,
   SceneObjectData,
@@ -921,6 +931,118 @@ export const NodeEditorCanvas = forwardRef<
           }
 
           if (node.type === 'primitive_generator' && patch.primitive !== undefined) {
+            const dynamicDef = resolveDynamicProceduralNodeDefinition(
+              getProceduralNodeDefinition(node.type),
+              nextParams,
+            );
+            for (const inp of dynamicDef.inputs) {
+              if (nextParams[inp.id] === undefined && inp.defaultValue !== undefined) {
+                nextParams[inp.id] = Array.isArray(inp.defaultValue)
+                  ? [...inp.defaultValue]
+                  : inp.defaultValue;
+              }
+            }
+            const nextInIds = new Set(dynamicDef.inputs.map((i) => i.id));
+            const nextOutIds = new Set(dynamicDef.outputs.map((o) => o.id));
+            node.inputs.forEach((i) => {
+              if (!nextInIds.has(i.id)) removedInputIds.add(i.id);
+            });
+            node.outputs.forEach((o) => {
+              if (!nextOutIds.has(o.id)) removedOutputIds.add(o.id);
+            });
+            return {
+              ...node,
+              params: nextParams,
+              inputs: dynamicDef.inputs.map((inp) => ({
+                id: inp.id,
+                name: inp.name,
+                type: inp.type,
+                isInput: true,
+                ...(nextParams[inp.id] !== undefined
+                  ? { value: nextParams[inp.id] }
+                  : inp.defaultValue !== undefined
+                    ? {
+                        value: Array.isArray(inp.defaultValue)
+                          ? [...inp.defaultValue]
+                          : inp.defaultValue,
+                      }
+                    : {}),
+              })),
+              outputs: dynamicDef.outputs.map((outp) => ({
+                id: outp.id,
+                name: outp.name,
+                type: outp.type,
+                isInput: false,
+              })),
+            };
+          }
+
+          if (node.type === 'geometry_selection' && patch.mode !== undefined) {
+            const dynamicDef = resolveDynamicProceduralNodeDefinition(
+              getProceduralNodeDefinition(node.type),
+              nextParams,
+            );
+            for (const inp of dynamicDef.inputs) {
+              if (nextParams[inp.id] === undefined && inp.defaultValue !== undefined) {
+                nextParams[inp.id] = inp.defaultValue;
+              }
+            }
+            const nextInIds = new Set(dynamicDef.inputs.map((i) => i.id));
+            const nextOutIds = new Set(dynamicDef.outputs.map((o) => o.id));
+            node.inputs.forEach((i) => {
+              if (!nextInIds.has(i.id)) removedInputIds.add(i.id);
+            });
+            node.outputs.forEach((o) => {
+              if (!nextOutIds.has(o.id)) removedOutputIds.add(o.id);
+            });
+            return {
+              ...node,
+              params: nextParams,
+              inputs: dynamicDef.inputs.map((inp) => ({
+                id: inp.id,
+                name: inp.name,
+                type: inp.type,
+                isInput: true,
+                ...(nextParams[inp.id] !== undefined
+                  ? { value: nextParams[inp.id] }
+                  : inp.defaultValue !== undefined
+                    ? { value: inp.defaultValue }
+                    : {}),
+              })),
+              outputs: dynamicDef.outputs.map((outp) => ({
+                id: outp.id,
+                name: outp.name,
+                type: outp.type,
+                isInput: false,
+              })),
+            };
+          }
+
+          if (node.type === 'array' && patch.mode !== undefined) {
+            const prevMode = normalizeArrayDistributionMode(node.params?.mode);
+            const nextMode = normalizeArrayDistributionMode(patch.mode);
+            if (prevMode !== nextMode && patch.offset === undefined) {
+              const curOff = Array.isArray(node.params?.offset)
+                ? node.params.offset
+                : undefined;
+              if (
+                nextMode === 'radial' &&
+                curOff &&
+                Number(curOff[0]) === 2.2 &&
+                Number(curOff[1]) === 0 &&
+                Number(curOff[2]) === 0
+              ) {
+                nextParams.offset = [0, 0, 0];
+              } else if (
+                nextMode === 'linear' &&
+                curOff &&
+                Number(curOff[0]) === 0 &&
+                Number(curOff[1]) === 0 &&
+                Number(curOff[2]) === 0
+              ) {
+                nextParams.offset = [2.2, 0, 0];
+              }
+            }
             const dynamicDef = resolveDynamicProceduralNodeDefinition(
               getProceduralNodeDefinition(node.type),
               nextParams,
@@ -3313,6 +3435,294 @@ export const NodeEditorCanvas = forwardRef<
             </div>
           );
         }
+
+        case 'geometry_selection': {
+          const domain = normalizeGeometrySelectionDomain(p.domain);
+          const mode = normalizeGeometrySelectionMode(p.mode);
+          const idxSpec = getProceduralNumericParamSpec('geometry_selection', 'index');
+          const startSpec = getProceduralNumericParamSpec(
+            'geometry_selection',
+            'range_start',
+          );
+          const endSpec = getProceduralNumericParamSpec(
+            'geometry_selection',
+            'range_end',
+          );
+          return (
+            <div className="space-y-1.5">
+              <label className="block space-y-0.5 text-[10px]">
+                <span className="text-[#9aa3b2]">Elemento</span>
+                <select
+                  aria-label="Elemento a seleccionar"
+                  value={domain}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { domain: e.target.value });
+                  }}
+                  className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                >
+                  <option value="vertex">Vértices</option>
+                  <option value="edge">Aristas</option>
+                  <option value="face">Caras</option>
+                </select>
+              </label>
+              <label className="block space-y-0.5 text-[10px]">
+                <span className="text-[#9aa3b2]">Modo de selección</span>
+                <select
+                  aria-label="Modo de selección"
+                  value={mode}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { mode: e.target.value });
+                  }}
+                  className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                >
+                  <option value="index">Índice individual</option>
+                  <option value="range">Rango de índices</option>
+                  <option value="mask">Máscara Boolean</option>
+                </select>
+              </label>
+              {mode === 'index' && (
+                <ParamSliderRow
+                  label="Índice"
+                  ariaLabel="Índice de selección"
+                  value={Number(p.index ?? 0)}
+                  {...idxSpec}
+                  connected={isConnected('index')}
+                  onBeginEdit={onBeginEdit}
+                  onChange={(v) => updateNodeParams(node.id, { index: Math.round(v) })}
+                />
+              )}
+              {mode === 'range' && (
+                <>
+                  <ParamSliderRow
+                    label="Inicio (Start)"
+                    ariaLabel="Inicio de rango"
+                    value={Number(p.range_start ?? 0)}
+                    {...startSpec}
+                    connected={isConnected('range_start')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) =>
+                      updateNodeParams(node.id, { range_start: Math.round(v) })
+                    }
+                  />
+                  <ParamSliderRow
+                    label="Fin (End)"
+                    ariaLabel="Fin de rango"
+                    value={Number(p.range_end ?? 2)}
+                    {...endSpec}
+                    connected={isConnected('range_end')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) =>
+                      updateNodeParams(node.id, { range_end: Math.round(v) })
+                    }
+                  />
+                </>
+              )}
+              <label className="flex items-center gap-1.5 pt-0.5 text-[10px] text-[#cbd5e1]">
+                <input
+                  type="checkbox"
+                  aria-label="Invertir selección"
+                  checked={Boolean(p.invert)}
+                  disabled={isConnected('invert')}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { invert: e.target.checked });
+                  }}
+                  className="accent-[#38bdf8]"
+                />
+                Invertir selección
+              </label>
+            </div>
+          );
+        }
+
+        case 'delete_geometry': {
+          const domain = normalizeDeleteGeometryDomain(p.domain);
+          const deleteMode = normalizeDeleteGeometryMode(p.delete_mode);
+          return (
+            <div className="space-y-1.5">
+              <label className="block space-y-0.5 text-[10px]">
+                <span className="text-[#9aa3b2]">Dominio</span>
+                <select
+                  aria-label="Dominio Delete Geometry"
+                  value={domain}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { domain: e.target.value });
+                  }}
+                  className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                >
+                  <option value="auto">Auto (según Selection)</option>
+                  <option value="vertex">Vértices</option>
+                  <option value="edge">Aristas</option>
+                  <option value="face">Caras</option>
+                </select>
+              </label>
+              {(domain === 'auto' || domain === 'face') && (
+                <label className="block space-y-0.5 text-[10px]">
+                  <span className="text-[#9aa3b2]">Limpieza de caras</span>
+                  <select
+                    aria-label="Modo Delete Geometry"
+                    value={deleteMode}
+                    onChange={(e) => {
+                      onBeginEdit();
+                      updateNodeParams(node.id, { delete_mode: e.target.value });
+                    }}
+                    className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                  >
+                    <option value="all">Caras y geometría suelta</option>
+                    <option value="only_faces">Solo caras</option>
+                  </select>
+                </label>
+              )}
+            </div>
+          );
+        }
+
+        case 'array': {
+          const mode = normalizeArrayDistributionMode(p.mode);
+          const axis = normalizeArrayAxis(p.axis);
+          const countSpec = getProceduralNumericParamSpec('array', 'count');
+          const spacingSpec = getProceduralNumericParamSpec('array', 'spacing');
+          const radiusSpec = getProceduralNumericParamSpec('array', 'radius');
+          const angleSpec = getProceduralNumericParamSpec('array', 'angle');
+          return (
+            <div className="space-y-1.5">
+              <label className="block space-y-0.5 text-[10px]">
+                <span className="text-[#9aa3b2]">Distribución</span>
+                <select
+                  aria-label="Modo Array"
+                  value={mode}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { mode: e.target.value });
+                  }}
+                  className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                >
+                  <option value="linear">Lineal</option>
+                  <option value="radial">Radial</option>
+                </select>
+              </label>
+              <ParamSliderRow
+                label="Cantidad (Count)"
+                ariaLabel="Array Count"
+                value={Number(p.count ?? 4)}
+                {...countSpec}
+                connected={isConnected('count')}
+                onBeginEdit={onBeginEdit}
+                onChange={(v) => updateNodeParams(node.id, { count: Math.round(v) })}
+              />
+              <VectorParamRows
+                label="Desplazamiento"
+                nodeType="array"
+                paramKey="offset"
+                value={p.offset ?? (mode === 'radial' ? [0, 0, 0] : [2.2, 0, 0])}
+                connected={isConnected('offset')}
+                onBeginEdit={onBeginEdit}
+                onChange={(v) => updateNodeParams(node.id, { offset: v })}
+              />
+              <ParamSliderRow
+                label="Separación"
+                ariaLabel="Array Spacing"
+                value={Number(p.spacing ?? 0)}
+                {...spacingSpec}
+                connected={isConnected('spacing')}
+                onBeginEdit={onBeginEdit}
+                onChange={(v) => updateNodeParams(node.id, { spacing: v })}
+              />
+              {mode === 'radial' && (
+                <>
+                  <ParamSliderRow
+                    label="Radio"
+                    ariaLabel="Array Radius"
+                    value={Number(p.radius ?? 3)}
+                    {...radiusSpec}
+                    connected={isConnected('radius')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { radius: v })}
+                  />
+                  <ParamSliderRow
+                    label="Ángulo (°)"
+                    ariaLabel="Array Angle"
+                    value={Number(p.angle ?? 360)}
+                    {...angleSpec}
+                    connected={isConnected('angle')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { angle: v })}
+                  />
+                  <label className="block space-y-0.5 text-[10px]">
+                    <span className="text-[#9aa3b2]">Eje radial</span>
+                    <select
+                      aria-label="Eje radial Array"
+                      value={axis}
+                      onChange={(e) => {
+                        onBeginEdit();
+                        updateNodeParams(node.id, { axis: e.target.value });
+                      }}
+                      className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                    >
+                      <option value="z">Eje Z</option>
+                      <option value="y">Eje Y</option>
+                      <option value="x">Eje X</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5 pt-0.5 text-[10px] text-[#cbd5e1]">
+                    <input
+                      type="checkbox"
+                      aria-label="Alinear copias al centro"
+                      checked={p.align_to_center !== false}
+                      onChange={(e) => {
+                        onBeginEdit();
+                        updateNodeParams(node.id, { align_to_center: e.target.checked });
+                      }}
+                      className="accent-[#38bdf8]"
+                    />
+                    Alinear al centro
+                  </label>
+                </>
+              )}
+              <VectorParamRows
+                label="Rotación (°)"
+                nodeType="array"
+                paramKey="rotation"
+                value={p.rotation ?? [0, 0, 0]}
+                connected={isConnected('rotation')}
+                onBeginEdit={onBeginEdit}
+                onChange={(v) => updateNodeParams(node.id, { rotation: v })}
+              />
+              <VectorParamRows
+                label="Escala"
+                nodeType="array"
+                paramKey="scale"
+                value={p.scale ?? [1, 1, 1]}
+                connected={isConnected('scale')}
+                onBeginEdit={onBeginEdit}
+                onChange={(v) => updateNodeParams(node.id, { scale: v })}
+              />
+              <label className="flex items-center gap-1.5 pt-0.5 text-[10px] text-[#cbd5e1]">
+                <input
+                  type="checkbox"
+                  aria-label="Usar instancias en Array"
+                  checked={p.use_instances !== false}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { use_instances: e.target.checked });
+                  }}
+                  className="accent-[#38bdf8]"
+                />
+                Usar instancias (Instancing)
+              </label>
+            </div>
+          );
+        }
+
+        case 'realize_instances':
+          return (
+            <div className="rounded border border-[#28313f] bg-[#131720] px-2 py-1 text-[9px] text-[#94a3b8]">
+              Convierte instancias ligeras en malla real editable.
+            </div>
+          );
 
         case 'distribute_points_on_faces': {
           const dens = getProceduralNumericParamSpec(

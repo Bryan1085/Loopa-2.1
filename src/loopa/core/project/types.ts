@@ -231,6 +231,18 @@ export type GeometryOriginType =
   | 'procedural'
   | 'procedural_instance';
 
+export interface ProceduralInstanceTransform {
+  position: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  matrix: number[];
+}
+
+export interface ProceduralInstanceBatch {
+  mesh: SerializedEditableMesh;
+  transforms: ProceduralInstanceTransform[];
+}
+
 export interface SceneObjectData {
   id: string;
   name: string;
@@ -251,6 +263,7 @@ export interface SceneObjectData {
   shading?: ObjectShadingMode;
   modifiers: ModifierSlot[];
   proceduralNodeGraph?: ProceduralNodeGraph;
+  proceduralInstanceBatches?: ProceduralInstanceBatch[];
   geometryOrigin?: GeometryOriginType;
   geometryVersion?: number;
   transformVersion?: number;
@@ -485,6 +498,7 @@ export interface GeometryResourceLimits {
 export interface ModelerSettings {
   displayMode: ViewportDisplayMode;
   xrayTransparency: number;
+  showWireframeOverlay?: boolean;
   showFaceOrientation?: boolean;
   showGrid: boolean;
   showAxes: boolean;

@@ -49,6 +49,7 @@ import {
   DISPLAY_MODES,
   getXrayDescriptor,
   ShadingModeIcon,
+  WireframeOverlayIcon,
   XRAY_PRESETS,
 } from './ViewportDisplaySelector';
 
@@ -78,6 +79,7 @@ interface TopBarProps {
   hasSelectedObject: boolean;
   displayMode: ViewportDisplayMode;
   xrayTransparency: number;
+  showWireframeOverlay?: boolean;
   showFaceOrientation: boolean;
   showGrid: boolean;
   showAxes: boolean;
@@ -107,6 +109,7 @@ interface TopBarProps {
   onExportStl: () => void;
   onSelectDisplayMode: (mode: ViewportDisplayMode) => void;
   onChangeXrayTransparency: (value: number) => void;
+  onToggleWireframeOverlay?: () => void;
   onToggleFaceOrientation: () => void;
   onToggleGrid: () => void;
   onToggleAxes: () => void;
@@ -142,6 +145,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   hasSelectedObject,
   displayMode,
   xrayTransparency,
+  showWireframeOverlay = false,
   showFaceOrientation,
   showGrid,
   showAxes,
@@ -169,6 +173,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onExportStl,
   onSelectDisplayMode,
   onChangeXrayTransparency,
+  onToggleWireframeOverlay,
   onToggleFaceOrientation,
   onToggleGrid,
   onToggleAxes,
@@ -816,37 +821,57 @@ export const TopBar: React.FC<TopBarProps> = ({
               {DISPLAY_MODES.map((mode) => {
                 const isActive = !mode.disabled && displayMode === mode.id;
                 return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isActive}
-                    disabled={Boolean(mode.disabled)}
-                    onClick={() => {
-                      if (mode.disabled) return;
-                      onSelectDisplayMode(mode.id);
-                    }}
-                    className={`w-full min-h-[38px] px-2.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 text-left transition-colors ${
-                      mode.disabled
-                        ? 'opacity-50 cursor-not-allowed text-[#7e8592]'
-                        : isActive
-                          ? 'bg-[#2c313b] border border-[#5ecd6e]/65 text-[#5ecd6e]'
-                          : 'hover:bg-[#252932] text-[#e4e6eb] border border-transparent'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <ShadingModeIcon mode={mode.id} active={isActive} />
-                      <span className="truncate">{mode.label}</span>
-                    </span>
-                    {mode.disabled ? (
-                      <span className="flex items-center gap-1 text-[10px] text-[#8e95a2] shrink-0">
-                        <Lock className="w-3 h-3" />
-                        <span>Próximamente</span>
+                  <div key={mode.id} className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      disabled={Boolean(mode.disabled)}
+                      onClick={() => {
+                        if (mode.disabled) return;
+                        onSelectDisplayMode(mode.id);
+                      }}
+                      className={`flex-1 min-w-0 min-h-[38px] px-2.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 text-left transition-colors ${
+                        mode.disabled
+                          ? 'opacity-50 cursor-not-allowed text-[#7e8592]'
+                          : isActive
+                            ? 'bg-[#2c313b] border border-[#5ecd6e]/65 text-[#5ecd6e]'
+                            : 'hover:bg-[#252932] text-[#e4e6eb] border border-transparent'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <ShadingModeIcon mode={mode.id} active={isActive} />
+                        <span className="truncate">{mode.label}</span>
                       </span>
-                    ) : isActive ? (
-                      <Check className="w-4 h-4 text-[#5ecd6e] shrink-0" />
-                    ) : null}
-                  </button>
+                      {mode.disabled ? (
+                        <span className="flex items-center gap-1 text-[10px] text-[#8e95a2] shrink-0">
+                          <Lock className="w-3 h-3" />
+                          <span>Próximamente</span>
+                        </span>
+                      ) : isActive ? (
+                        <Check className="w-4 h-4 text-[#5ecd6e] shrink-0" />
+                      ) : null}
+                    </button>
+
+                    {mode.id === 'solid' && onToggleWireframeOverlay && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={showWireframeOverlay}
+                        data-testid="topbar-wireframe-overlay-toggle"
+                        onClick={onToggleWireframeOverlay}
+                        title="Mostrar wireframe sobre malla sólida"
+                        className={`min-h-[38px] px-2 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 shrink-0 transition-colors ${
+                          showWireframeOverlay
+                            ? 'bg-[#1a2c3d] border-[#38bdf8]/75 text-[#7dd3fc]'
+                            : 'bg-[#1e2128] hover:bg-[#252932] border-[#2d323e] text-[#9ca3af] hover:text-white'
+                        }`}
+                      >
+                        <WireframeOverlayIcon active={showWireframeOverlay} />
+                        <span>Aristas</span>
+                      </button>
+                    )}
+                  </div>
                 );
               })}
 

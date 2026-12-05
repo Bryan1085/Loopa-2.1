@@ -88,6 +88,9 @@ export function resolveEffectiveObjectData(
     modifiers: source.modifiers,
     multires: source.multires,
     ...(source.proceduralNodeGraph ? { proceduralNodeGraph: source.proceduralNodeGraph } : {}),
+    ...(source.proceduralInstanceBatches
+      ? { proceduralInstanceBatches: source.proceduralInstanceBatches }
+      : {}),
     shading: source.shading ?? obj.shading,
     materialId: obj.instanceMaterialOverride ? obj.materialId : source.materialId,
     material: obj.instanceMaterialOverride ? obj.material : source.material,
@@ -151,6 +154,9 @@ export function promoteInstanceOnSourceDeletion(
         shading: sourceData.shading ?? obj.shading,
         ...(sourceData.multires ? { multires: sourceData.multires } : {}),
         ...(sourceData.proceduralNodeGraph ? { proceduralNodeGraph: sourceData.proceduralNodeGraph } : {}),
+        ...(sourceData.proceduralInstanceBatches
+          ? { proceduralInstanceBatches: sourceData.proceduralInstanceBatches }
+          : {}),
         materialId: keepOverrideMat ? obj.materialId : sourceData.materialId,
         material: keepOverrideMat ? obj.material : sourceData.material,
       };
@@ -641,7 +647,9 @@ export function inferGeometryOrigin(obj: SceneObjectData): GeometryOriginType {
       return 'object_info_linked';
     }
     const usesInstance = obj.proceduralNodeGraph.nodes.some(
-      (n) => n.type === 'instance_on_points',
+      (n) =>
+        n.type === 'instance_on_points' ||
+        (n.type === 'array' && n.params?.use_instances !== false),
     );
     return usesInstance ? 'procedural_instance' : 'procedural';
   }
@@ -1205,7 +1213,11 @@ export function normalizeProjectHierarchy(raw: unknown): ProjectData | null {
                     n.params.targetObjectId.trim().length > 0,
                 )
                 ? 'object_info_linked'
-                : normalizedNodeGraph.nodes.some((n) => n.type === 'instance_on_points')
+                : normalizedNodeGraph.nodes.some(
+                      (n) =>
+                        n.type === 'instance_on_points' ||
+                        (n.type === 'array' && n.params?.use_instances !== false),
+                    )
                   ? 'procedural_instance'
                   : 'procedural'
               : o.geometryOrigin === 'procedural' ||

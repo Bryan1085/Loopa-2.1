@@ -4,8 +4,10 @@ import { ViewportDisplayMode } from '../core/project/types';
 interface ViewportDisplaySelectorProps {
   displayMode: ViewportDisplayMode;
   xrayTransparency: number;
+  showWireframeOverlay?: boolean;
   onSelectDisplayMode: (mode: ViewportDisplayMode) => void;
   onChangeXrayTransparency: (value: number) => void;
+  onToggleWireframeOverlay?: () => void;
 }
 
 export interface ModeMeta {
@@ -53,6 +55,40 @@ export function getXrayDescriptor(value: number): string {
   if (value <= 80) return 'Muy transparente';
   return 'Casi invisible';
 }
+
+export const WireframeOverlayIcon: React.FC<{ active: boolean }> = ({ active }) => (
+  <svg
+    viewBox="0 0 24 24"
+    className="w-4 h-4 shrink-0"
+    fill="none"
+    aria-hidden="true"
+  >
+    <circle
+      cx="12"
+      cy="12"
+      r="8.2"
+      fill="currentColor"
+      fillOpacity={active ? 0.34 : 0.2}
+      stroke="currentColor"
+      strokeWidth={active ? 1.85 : 1.5}
+    />
+    <ellipse
+      cx="12"
+      cy="12"
+      rx="4"
+      ry="8.2"
+      stroke="currentColor"
+      strokeWidth={1.25}
+      strokeOpacity={active ? 0.95 : 0.72}
+    />
+    <path
+      d="M3.8 12h16.4M5.4 8.1c2.1.8 4.4 1.2 6.6 1.2s4.5-.4 6.6-1.2M5.4 15.9c2.1-.8 4.4-1.2 6.6-1.2s4.5.4 6.6 1.2"
+      stroke="currentColor"
+      strokeWidth={1.15}
+      strokeOpacity={active ? 0.95 : 0.72}
+    />
+  </svg>
+);
 
 export const ShadingModeIcon: React.FC<{
   mode: ViewportDisplayMode;
@@ -172,8 +208,10 @@ export const ShadingModeIcon: React.FC<{
 export const ViewportDisplaySelector: React.FC<ViewportDisplaySelectorProps> = ({
   displayMode,
   xrayTransparency,
+  showWireframeOverlay = false,
   onSelectDisplayMode,
   onChangeXrayTransparency,
+  onToggleWireframeOverlay,
 }) => {
   const [hintLabel, setHintLabel] = useState<string | null>(null);
   const holdTimerRef = useRef<number | null>(null);
@@ -268,42 +306,86 @@ export const ViewportDisplaySelector: React.FC<ViewportDisplaySelectorProps> = (
         {DISPLAY_MODES.map((mode) => {
           const isActive = displayMode === mode.id;
           return (
-            <button
-              key={mode.id}
-              type="button"
-              aria-pressed={isActive}
-              aria-label={mode.shortDesc}
-              title={mode.shortDesc}
-              onPointerDown={(e) => handlePointerDown(mode, e)}
-              onPointerUp={handlePointerUpOrCancel}
-              onPointerCancel={handlePointerUpOrCancel}
-              onMouseEnter={() => {
-                if (hideTimerRef.current === null) {
-                  setHintLabel(mode.shortDesc);
-                }
-              }}
-              onMouseLeave={() => {
-                if (hideTimerRef.current === null) {
-                  setHintLabel(null);
-                }
-              }}
-              onClick={(e) => handleTap(mode, e)}
-              className={`relative w-11 h-10 rounded-md border flex items-center justify-center transition-colors touch-manipulation select-none ${
-                isActive
-                  ? 'bg-[#2c313b] border-[#5ecd6e]/75 text-[#5ecd6e] shadow-inner'
-                  : 'bg-transparent border-transparent text-[#b4bac4] hover:text-white hover:bg-[#242832]'
-              }`}
-            >
-              <ShadingModeIcon mode={mode.id} active={isActive} />
+            <React.Fragment key={mode.id}>
+              <button
+                type="button"
+                aria-pressed={isActive}
+                aria-label={mode.shortDesc}
+                title={mode.shortDesc}
+                onPointerDown={(e) => handlePointerDown(mode, e)}
+                onPointerUp={handlePointerUpOrCancel}
+                onPointerCancel={handlePointerUpOrCancel}
+                onMouseEnter={() => {
+                  if (hideTimerRef.current === null) {
+                    setHintLabel(mode.shortDesc);
+                  }
+                }}
+                onMouseLeave={() => {
+                  if (hideTimerRef.current === null) {
+                    setHintLabel(null);
+                  }
+                }}
+                onClick={(e) => handleTap(mode, e)}
+                className={`relative w-11 h-10 rounded-md border flex items-center justify-center transition-colors touch-manipulation select-none ${
+                  isActive
+                    ? 'bg-[#2c313b] border-[#5ecd6e]/75 text-[#5ecd6e] shadow-inner'
+                    : 'bg-transparent border-transparent text-[#b4bac4] hover:text-white hover:bg-[#242832]'
+                }`}
+              >
+                <ShadingModeIcon mode={mode.id} active={isActive} />
 
-              {/* Active bottom bar indicator */}
-              {isActive && (
-                <span
-                  aria-hidden="true"
-                  className="absolute bottom-1 left-2.5 right-2.5 h-0.5 rounded-full bg-[#5ecd6e]"
-                />
+                {/* Active bottom bar indicator */}
+                {isActive && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-1 left-2.5 right-2.5 h-0.5 rounded-full bg-[#5ecd6e]"
+                  />
+                )}
+              </button>
+
+              {mode.id === 'solid' && onToggleWireframeOverlay && (
+                <button
+                  type="button"
+                  data-testid="viewport-wireframe-overlay-toggle"
+                  aria-pressed={showWireframeOverlay}
+                  aria-label="Mostrar wireframe sobre malla sólida"
+                  title="Wireframe sobre sólido (ver topología sin salir de Sólido)"
+                  onMouseEnter={() => {
+                    if (hideTimerRef.current === null) {
+                      setHintLabel('Wireframe sobre sólido · Topología visible');
+                    }
+                  }}
+                  onMouseLeave={() => {
+                    if (hideTimerRef.current === null) {
+                      setHintLabel(null);
+                    }
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleWireframeOverlay();
+                    flashHint(
+                      !showWireframeOverlay
+                        ? 'Wireframe sobre sólido activado'
+                        : 'Wireframe sobre sólido desactivado',
+                      1500,
+                    );
+                  }}
+                  className={`relative w-10 h-10 rounded-md border flex items-center justify-center transition-colors touch-manipulation select-none ${
+                    showWireframeOverlay
+                      ? 'bg-[#1a2c3d] border-[#38bdf8]/75 text-[#7dd3fc] shadow-inner'
+                      : 'bg-transparent border-[#2a2f3a] text-[#9aa3b2] hover:text-white hover:bg-[#242832]'
+                  }`}
+                >
+                  <WireframeOverlayIcon active={showWireframeOverlay} />
+                  {showWireframeOverlay && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-1 left-2.5 right-2.5 h-0.5 rounded-full bg-[#38bdf8]"
+                    />
+                  )}
+                </button>
               )}
-            </button>
+            </React.Fragment>
           );
         })}
 

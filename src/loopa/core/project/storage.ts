@@ -559,6 +559,7 @@ export function normalizeToolConfigs(
 export const DEFAULT_MODELER_SETTINGS: ModelerSettings = {
   displayMode: 'solid',
   xrayTransparency: 50,
+  showWireframeOverlay: false,
   showFaceOrientation: false,
   showGrid: true,
   showAxes: true,
@@ -702,6 +703,7 @@ export function loadSettingsLocally(): ModelerSettings {
       cleanBlackViewport: Boolean(parsed.cleanBlackViewport),
       xrayEditMode: displayMode === 'xray',
       xrayTransparency: normalizeXrayTransparency(parsed.xrayTransparency),
+      showWireframeOverlay: Boolean(parsed.showWireframeOverlay),
       showFaceOrientation: Boolean(parsed.showFaceOrientation),
       multiSelectTouch: false,
       autosaveEnabled:

@@ -168,18 +168,24 @@ export function applyObjectVersionsAndSyncProcedural(
       ? materials.find((m) => m.id === evalRes.materialId)
       : undefined;
 
+    const nextBase: SceneObjectData = {
+      ...procObj,
+      mesh: nextMesh,
+      proceduralInstanceBatches: evalRes.isInstanced
+        ? evalRes.instanceBatches
+        : undefined,
+      proceduralErrors: evalRes.errors,
+      ...(resolvedMat
+        ? {
+            materialId: resolvedMat.id,
+            material: toMaterialSlot(resolvedMat),
+          }
+        : {}),
+    };
     const bumped = bumpObjectVersions(
       {
-        ...procObj,
-        mesh: nextMesh,
-        proceduralErrors: evalRes.errors,
-        geometryOrigin: inferGeometryOrigin(procObj),
-        ...(resolvedMat
-          ? {
-              materialId: resolvedMat.id,
-              material: toMaterialSlot(resolvedMat),
-            }
-          : {}),
+        ...nextBase,
+        geometryOrigin: inferGeometryOrigin(nextBase),
       },
       { geometry: true },
     );
