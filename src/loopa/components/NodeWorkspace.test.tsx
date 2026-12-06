@@ -393,5 +393,43 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
     expect(screen.getByLabelText("Alinear copias al centro")).toBeVisible();
     expect(screen.getByLabelText("Usar instancias en Array")).toBeChecked();
   });
+
+  it("adds Mesh Edit node with dynamic operation switching", () => {
+    const initialObj = makeProceduralObject();
+
+    const StatefulHarness = () => {
+      const [objState, setObjState] = useState(initialObj);
+      return (
+        <NodeWorkspace
+          selectedObject={objState}
+          objects={[objState]}
+          materials={[]}
+          onSelectObject={vi.fn()}
+          onCreateProceduralObject={vi.fn()}
+          onUpdateObjectProceduralGraph={(_id, graph) => {
+            setObjState((prev) => ({ ...prev, proceduralNodeGraph: graph }));
+          }}
+          onPushNodeHistory={vi.fn()}
+        />
+      );
+    };
+
+    render(<StatefulHarness />);
+
+    const addSelect = screen.getByLabelText("Tipo de nodo procedural para añadir");
+    fireEvent.change(addSelect, { target: { value: "mesh_edit" } });
+
+    expect(screen.getAllByText("Mesh Edit").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Mesh Edit Distance")).toBeVisible();
+
+    const opSelect = screen.getByLabelText("Operación Mesh Edit");
+    fireEvent.change(opSelect, { target: { value: "move" } });
+    expect(screen.queryByLabelText("Mesh Edit Distance")).toBeNull();
+    expect(screen.getByLabelText("Translation X")).toBeVisible();
+
+    fireEvent.change(opSelect, { target: { value: "inset" } });
+    expect(screen.getByLabelText("Mesh Edit Thickness")).toBeVisible();
+    expect(screen.getByLabelText("Mesh Edit Depth")).toBeVisible();
+  });
 });
 

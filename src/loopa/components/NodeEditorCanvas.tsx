@@ -17,6 +17,8 @@ import {
   EyeOff,
   Maximize2,
   Network,
+  PanelTop,
+  PanelTopClose,
   Plus,
   Scan,
   Trash2,
@@ -36,6 +38,7 @@ import {
   getProceduralSocketColor,
   MATH_OPERATION_GROUPS,
   normalizeMathOperationId,
+  normalizeMeshEditOperation,
   normalizePrimitiveGeneratorKind,
   PRIMITIVE_GENERATOR_OPTIONS,
   PROCEDURAL_CATEGORY_LABELS,
@@ -335,6 +338,7 @@ export const NodeEditorCanvas = forwardRef<
     );
     const [zoom, setZoom] = useState(0.95);
     const [pan, setPan] = useState({ x: 32, y: 58 });
+    const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
     const [autoPanSpeed, setAutoPanSpeed] = useState(1);
     const autoPanSpeedRef = useRef(autoPanSpeed);
     autoPanSpeedRef.current = autoPanSpeed;
@@ -931,6 +935,53 @@ export const NodeEditorCanvas = forwardRef<
           }
 
           if (node.type === 'primitive_generator' && patch.primitive !== undefined) {
+            const dynamicDef = resolveDynamicProceduralNodeDefinition(
+              getProceduralNodeDefinition(node.type),
+              nextParams,
+            );
+            for (const inp of dynamicDef.inputs) {
+              if (nextParams[inp.id] === undefined && inp.defaultValue !== undefined) {
+                nextParams[inp.id] = Array.isArray(inp.defaultValue)
+                  ? [...inp.defaultValue]
+                  : inp.defaultValue;
+              }
+            }
+            const nextInIds = new Set(dynamicDef.inputs.map((i) => i.id));
+            const nextOutIds = new Set(dynamicDef.outputs.map((o) => o.id));
+            node.inputs.forEach((i) => {
+              if (!nextInIds.has(i.id)) removedInputIds.add(i.id);
+            });
+            node.outputs.forEach((o) => {
+              if (!nextOutIds.has(o.id)) removedOutputIds.add(o.id);
+            });
+            return {
+              ...node,
+              params: nextParams,
+              inputs: dynamicDef.inputs.map((inp) => ({
+                id: inp.id,
+                name: inp.name,
+                type: inp.type,
+                isInput: true,
+                ...(nextParams[inp.id] !== undefined
+                  ? { value: nextParams[inp.id] }
+                  : inp.defaultValue !== undefined
+                    ? {
+                        value: Array.isArray(inp.defaultValue)
+                          ? [...inp.defaultValue]
+                          : inp.defaultValue,
+                      }
+                    : {}),
+              })),
+              outputs: dynamicDef.outputs.map((outp) => ({
+                id: outp.id,
+                name: outp.name,
+                type: outp.type,
+                isInput: false,
+              })),
+            };
+          }
+
+          if (node.type === 'mesh_edit' && patch.operation !== undefined) {
             const dynamicDef = resolveDynamicProceduralNodeDefinition(
               getProceduralNodeDefinition(node.type),
               nextParams,
@@ -3724,6 +3775,245 @@ export const NodeEditorCanvas = forwardRef<
             </div>
           );
 
+        case 'mesh_edit': {
+          const operation = normalizeMeshEditOperation(p.operation);
+          const domain = normalizeGeometrySelectionDomain(p.domain);
+          const distSpec = getProceduralNumericParamSpec('mesh_edit', 'distance');
+          const thickSpec = getProceduralNumericParamSpec('mesh_edit', 'thickness');
+          const depthSpec = getProceduralNumericParamSpec('mesh_edit', 'depth');
+          const widthSpec = getProceduralNumericParamSpec('mesh_edit', 'width');
+          const segSpec = getProceduralNumericParamSpec('mesh_edit', 'segments');
+          const cutsSpec = getProceduralNumericParamSpec('mesh_edit', 'cuts');
+          const smoothSpec = getProceduralNumericParamSpec('mesh_edit', 'smoothness');
+          const angleSpec = getProceduralNumericParamSpec('mesh_edit', 'max_angle');
+          const slideSpec = getProceduralNumericParamSpec('mesh_edit', 'slide');
+
+          return (
+            <div className="space-y-1.5">
+              <label className="block space-y-0.5 text-[10px]">
+                <span className="text-[#9aa3b2]">Operación</span>
+                <select
+                  aria-label="Operación Mesh Edit"
+                  value={operation}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { operation: e.target.value });
+                  }}
+                  className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                >
+                  <option value="move">Move (Mover)</option>
+                  <option value="rotate">Rotate (Rotar)</option>
+                  <option value="scale">Scale (Escalar)</option>
+                  <option value="extrude">Extrude (Extruir)</option>
+                  <option value="inset">Inset (Insertar caras)</option>
+                  <option value="bevel">Bevel (Biselar)</option>
+                  <option value="subdivide">Subdivide (Subdividir)</option>
+                  <option value="merge">Merge (Fusionar)</option>
+                  <option value="dissolve">Dissolve (Disolver)</option>
+                  <option value="delete">Delete (Eliminar)</option>
+                  <option value="loop_cut">Loop Cut (Corte de bucle)</option>
+                  <option value="bridge">Bridge (Puente)</option>
+                </select>
+              </label>
+
+              <label className="block space-y-0.5 text-[10px]">
+                <span className="text-[#9aa3b2]">Dominio / Modo</span>
+                <select
+                  aria-label="Dominio Mesh Edit"
+                  value={domain}
+                  onChange={(e) => {
+                    onBeginEdit();
+                    updateNodeParams(node.id, { domain: e.target.value });
+                  }}
+                  className="h-6 w-full rounded border border-[#2f3440] bg-[#121418] px-1.5 text-[10px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]"
+                >
+                  <option value="face">Caras (Faces)</option>
+                  <option value="edge">Aristas (Edges)</option>
+                  <option value="vertex">Vértices (Vertices)</option>
+                </select>
+              </label>
+
+              {operation === 'move' && (
+                <VectorParamRows
+                  label="Translation"
+                  nodeType="mesh_edit"
+                  paramKey="translation"
+                  value={p.translation ?? [0, 0, 0]}
+                  connected={isConnected('translation')}
+                  onBeginEdit={onBeginEdit}
+                  onChange={(v) => updateNodeParams(node.id, { translation: v })}
+                />
+              )}
+
+              {operation === 'rotate' && (
+                <VectorParamRows
+                  label="Rotation (°)"
+                  nodeType="mesh_edit"
+                  paramKey="rotation"
+                  value={p.rotation ?? [0, 0, 0]}
+                  connected={isConnected('rotation')}
+                  onBeginEdit={onBeginEdit}
+                  onChange={(v) => updateNodeParams(node.id, { rotation: v })}
+                />
+              )}
+
+              {operation === 'scale' && (
+                <VectorParamRows
+                  label="Scale"
+                  nodeType="mesh_edit"
+                  paramKey="scale"
+                  value={p.scale ?? [1, 1, 1]}
+                  connected={isConnected('scale')}
+                  onBeginEdit={onBeginEdit}
+                  onChange={(v) => updateNodeParams(node.id, { scale: v })}
+                />
+              )}
+
+              {operation === 'extrude' && (
+                <>
+                  <ParamSliderRow
+                    label="Distancia"
+                    ariaLabel="Mesh Edit Distance"
+                    value={Number(p.distance ?? 0.35)}
+                    {...distSpec}
+                    connected={isConnected('distance')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { distance: v })}
+                  />
+                  <label className="flex items-center gap-1.5 pt-0.5 text-[10px] text-[#cbd5e1]">
+                    <input
+                      type="checkbox"
+                      checked={p.individual !== false}
+                      onChange={(e) => {
+                        onBeginEdit();
+                        updateNodeParams(node.id, { individual: e.target.checked });
+                      }}
+                      className="accent-[#38bdf8]"
+                    />
+                    Caras individuales
+                  </label>
+                </>
+              )}
+
+              {operation === 'inset' && (
+                <>
+                  <ParamSliderRow
+                    label="Thickness"
+                    ariaLabel="Mesh Edit Thickness"
+                    value={Number(p.thickness ?? 0.25)}
+                    {...thickSpec}
+                    connected={isConnected('thickness')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { thickness: v })}
+                  />
+                  <ParamSliderRow
+                    label="Depth"
+                    ariaLabel="Mesh Edit Depth"
+                    value={Number(p.depth ?? 0)}
+                    {...depthSpec}
+                    connected={isConnected('depth')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { depth: v })}
+                  />
+                </>
+              )}
+
+              {operation === 'bevel' && (
+                <>
+                  <ParamSliderRow
+                    label="Width"
+                    ariaLabel="Mesh Edit Width"
+                    value={Number(p.width ?? 0.2)}
+                    {...widthSpec}
+                    connected={isConnected('width')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { width: v })}
+                  />
+                  <ParamSliderRow
+                    label="Segments"
+                    ariaLabel="Mesh Edit Segments"
+                    value={Number(p.segments ?? 1)}
+                    {...segSpec}
+                    connected={isConnected('segments')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { segments: Math.round(v) })}
+                  />
+                </>
+              )}
+
+              {operation === 'subdivide' && (
+                <>
+                  <ParamSliderRow
+                    label="Cuts"
+                    ariaLabel="Mesh Edit Cuts"
+                    value={Number(p.cuts ?? 1)}
+                    {...cutsSpec}
+                    connected={isConnected('cuts')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { cuts: Math.round(v) })}
+                  />
+                  <ParamSliderRow
+                    label="Smoothness"
+                    ariaLabel="Mesh Edit Smoothness"
+                    value={Number(p.smoothness ?? 0)}
+                    {...smoothSpec}
+                    connected={isConnected('smoothness')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { smoothness: v })}
+                  />
+                </>
+              )}
+
+              {operation === 'dissolve' && (
+                <ParamSliderRow
+                  label="Max Angle (°)"
+                  ariaLabel="Mesh Edit Max Angle"
+                  value={Number(p.max_angle ?? 5)}
+                  {...angleSpec}
+                  connected={isConnected('max_angle')}
+                  onBeginEdit={onBeginEdit}
+                  onChange={(v) => updateNodeParams(node.id, { max_angle: v })}
+                />
+              )}
+
+              {operation === 'loop_cut' && (
+                <>
+                  <ParamSliderRow
+                    label="Cuts"
+                    ariaLabel="Mesh Edit Loop Cuts"
+                    value={Number(p.cuts ?? 1)}
+                    {...cutsSpec}
+                    connected={isConnected('cuts')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { cuts: Math.round(v) })}
+                  />
+                  <ParamSliderRow
+                    label="Slide"
+                    ariaLabel="Mesh Edit Loop Slide"
+                    value={Number(p.slide ?? 0)}
+                    {...slideSpec}
+                    connected={isConnected('slide')}
+                    onBeginEdit={onBeginEdit}
+                    onChange={(v) => updateNodeParams(node.id, { slide: v })}
+                  />
+                </>
+              )}
+
+              {operation === 'bridge' && (
+                <ParamSliderRow
+                  label="Segments"
+                  ariaLabel="Mesh Edit Bridge Segments"
+                  value={Number(p.segments ?? 1)}
+                  {...segSpec}
+                  connected={isConnected('segments')}
+                  onBeginEdit={onBeginEdit}
+                  onChange={(v) => updateNodeParams(node.id, { segments: Math.round(v) })}
+                />
+              )}
+            </div>
+          );
+        }
+
         case 'distribute_points_on_faces': {
           const dens = getProceduralNumericParamSpec(
             'distribute_points_on_faces',
@@ -4284,116 +4574,154 @@ export const NodeEditorCanvas = forwardRef<
         data-testid="procedural-node-canvas-shell"
         className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#121418]"
       >
-        {/* Top Floating Toolbar */}
-        <div
-          className={`pointer-events-none absolute ${toolbarPositionClass} z-20 flex flex-wrap items-center justify-between gap-2`}
-        >
+        {toolbarCollapsed ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-md border border-[#2b2e36] bg-[#16181d]/92 p-1 shadow-md backdrop-blur-sm"
+            className={`pointer-events-none absolute ${toolbarPositionClass} z-20 flex items-center gap-1.5 justify-end`}
           >
-            {splitContext && (
+            <button
+              type="button"
+              data-testid="node-toolbar-add-btn"
+              aria-label="Añadir nuevo nodo"
+              title="Añadir nuevo nodo al grafo"
+              onClick={openAddNodePopup}
+              className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-md border border-[#38bdf8]/70 bg-[#16181d]/95 text-[#38bdf8] shadow-xl backdrop-blur-sm hover:border-[#38bdf8] hover:bg-[#252a34] hover:text-white"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="node-toolbar-expand-btn"
+              aria-label="Mostrar botones del visor"
+              title="Mostrar botones y controles del visor de nodos"
+              onClick={() => setToolbarCollapsed(false)}
+              className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-md border border-[#38bdf8]/70 bg-[#16181d]/95 px-3 text-[11px] font-semibold text-[#e2f5e6] shadow-xl backdrop-blur-sm hover:border-[#38bdf8] hover:bg-[#252a34] hover:text-white"
+            >
+              <PanelTop className="h-4 w-4 text-[#38bdf8]" />
+              <span>Mostrar botones</span>
+            </button>
+          </div>
+        ) : (
+          <div
+            className={`pointer-events-none absolute ${toolbarPositionClass} z-20 flex flex-wrap items-center justify-between gap-2`}
+          >
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-md border border-[#2b2e36] bg-[#16181d]/92 p-1 shadow-md backdrop-blur-sm"
+            >
+              {splitContext && (
+                <button
+                  type="button"
+                  data-testid="node-toggle-3d-viewport"
+                  aria-label={
+                    splitContext.sceneVisible ? 'Ocultar visor 3D' : 'Mostrar visor 3D'
+                  }
+                  title={
+                    splitContext.sceneVisible
+                      ? 'Ocultar el visor 3D y ampliar el editor de nodos'
+                      : 'Mostrar el visor 3D conservando la escena y el tamaño anterior'
+                  }
+                  onClick={splitContext.toggleSceneVisible}
+                  className="flex min-h-9 shrink-0 touch-manipulation items-center gap-1.5 rounded-md border border-[#38bdf8]/70 bg-[#15202b] px-2.5 text-[11px] font-semibold text-[#e0f2fe] shadow-sm hover:border-[#38bdf8] hover:bg-[#1e2f40] hover:text-white"
+                >
+                  {splitContext.sceneVisible ? (
+                    <EyeOff aria-hidden="true" className="h-4 w-4 text-[#38bdf8]" />
+                  ) : (
+                    <Eye aria-hidden="true" className="h-4 w-4 text-[#38bdf8]" />
+                  )}
+                  <span>
+                    {splitContext.sceneVisible ? 'Ocultar visor 3D' : 'Mostrar visor 3D'}
+                  </span>
+                </button>
+              )}
+              {toolbarStart}
+              {addNodeSelect}
               <button
                 type="button"
-                data-testid="node-toggle-3d-viewport"
-                aria-label={
-                  splitContext.sceneVisible ? 'Ocultar visor 3D' : 'Mostrar visor 3D'
-                }
-                title={
-                  splitContext.sceneVisible
-                    ? 'Ocultar el visor 3D y ampliar el editor de nodos'
-                    : 'Mostrar el visor 3D conservando la escena y el tamaño anterior'
-                }
-                onClick={splitContext.toggleSceneVisible}
-                className="flex min-h-9 shrink-0 touch-manipulation items-center gap-1.5 rounded-md border border-[#38bdf8]/70 bg-[#15202b] px-2.5 text-[11px] font-semibold text-[#e0f2fe] shadow-sm hover:border-[#38bdf8] hover:bg-[#1e2f40] hover:text-white"
+                onClick={organizeNodes}
+                title="Organizar nodos automáticamente"
+                className="flex h-8 items-center gap-1 rounded border border-[#2f3440] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] hover:border-[#38bdf8] hover:text-white"
               >
-                {splitContext.sceneVisible ? (
-                  <EyeOff aria-hidden="true" className="h-4 w-4 text-[#38bdf8]" />
-                ) : (
-                  <Eye aria-hidden="true" className="h-4 w-4 text-[#38bdf8]" />
-                )}
-                <span>
-                  {splitContext.sceneVisible ? 'Ocultar visor 3D' : 'Mostrar visor 3D'}
-                </span>
+                <Network className="h-3.5 w-3.5 text-[#38bdf8]" />
+                <span className="hidden md:inline">Organizar</span>
               </button>
-            )}
-            {toolbarStart}
-            {addNodeSelect}
-            <button
-              type="button"
-              onClick={organizeNodes}
-              title="Organizar nodos automáticamente"
-              className="flex h-8 items-center gap-1 rounded border border-[#2f3440] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] hover:border-[#38bdf8] hover:text-white"
-            >
-              <Network className="h-3.5 w-3.5 text-[#38bdf8]" />
-              <span className="hidden md:inline">Organizar</span>
-            </button>
-            <button
-              type="button"
-              onClick={centerGraph}
-              title="Centrar vista en nodos"
-              className="flex h-8 items-center gap-1 rounded border border-[#2f3440] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] hover:border-[#38bdf8] hover:text-white"
-            >
-              <Scan className="h-3.5 w-3.5 text-[#38bdf8]" />
-              <span className="hidden md:inline">Centrar</span>
-            </button>
-            <button
-              type="button"
-              onClick={fitGraph}
-              title="Ajustar encuadre de todos los nodos"
-              className="flex h-8 items-center gap-1 rounded border border-[#2f3440] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] hover:border-[#38bdf8] hover:text-white"
-            >
-              <Maximize2 className="h-3.5 w-3.5 text-[#38bdf8]" />
-              <span className="hidden md:inline">Ajustar</span>
-            </button>
-          </div>
-
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-md border border-[#2b2e36] bg-[#16181d]/92 p-1 shadow-md backdrop-blur-sm"
-          >
-            <label
-              className="hidden items-center gap-1 pr-1 text-[10px] text-[#9aa3b2] sm:flex"
-              title="Velocidad de paneo automático al arrastrar cables cerca del borde"
-            >
-              <span>Auto-paneo</span>
-              <select
-                aria-label="Velocidad de paneo automático"
-                value={String(autoPanSpeed)}
-                onChange={(e) => setAutoPanSpeed(Number(e.target.value))}
-                className="h-7 rounded border border-[#343a46] bg-[#181b22] px-1 text-[10px] text-[#cbd5e1] outline-none focus:border-[#38bdf8]"
+              <button
+                type="button"
+                onClick={centerGraph}
+                title="Centrar vista en nodos"
+                className="flex h-8 items-center gap-1 rounded border border-[#2f3440] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] hover:border-[#38bdf8] hover:text-white"
               >
-                <option value="0.5">0.5x</option>
-                <option value="1">1x</option>
-                <option value="1.8">1.8x</option>
-              </select>
-            </label>
-            <button
-              type="button"
-              aria-label="Alejar editor de nodos"
-              onClick={() => zoomBy(-0.15)}
-              className="h-8 w-8 rounded border border-[#343a46] bg-[#181b22] text-sm text-[#cbd5e1] hover:border-[#38bdf8]"
+                <Scan className="h-3.5 w-3.5 text-[#38bdf8]" />
+                <span className="hidden md:inline">Centrar</span>
+              </button>
+              <button
+                type="button"
+                onClick={fitGraph}
+                title="Ajustar encuadre de todos los nodos"
+                className="flex h-8 items-center gap-1 rounded border border-[#2f3440] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] hover:border-[#38bdf8] hover:text-white"
+              >
+                <Maximize2 className="h-3.5 w-3.5 text-[#38bdf8]" />
+                <span className="hidden md:inline">Ajustar</span>
+              </button>
+            </div>
+
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-md border border-[#2b2e36] bg-[#16181d]/92 p-1 shadow-md backdrop-blur-sm"
             >
-              −
-            </button>
-            <button
-              type="button"
-              aria-label="Restablecer zoom y paneo"
-              onClick={fitGraph}
-              className="h-8 min-w-12 rounded border border-[#343a46] bg-[#181b22] px-1 text-[10px] text-[#cbd5e1] hover:border-[#38bdf8]"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              aria-label="Acercar editor de nodos"
-              onClick={() => zoomBy(0.15)}
-              className="h-8 w-8 rounded border border-[#343a46] bg-[#181b22] text-sm text-[#cbd5e1] hover:border-[#38bdf8]"
-            >
-              +
-            </button>
+              <button
+                type="button"
+                aria-label="Ocultar botones del visor"
+                title="Ocultar los botones y controles superiores para ampliar el editor de nodos"
+                onClick={() => setToolbarCollapsed(true)}
+                className="flex h-8 items-center gap-1 rounded border border-[#343a46] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] hover:border-[#38bdf8] hover:text-white"
+              >
+                <PanelTopClose className="h-3.5 w-3.5 text-[#38bdf8]" />
+                <span className="hidden sm:inline">Ocultar botones</span>
+              </button>
+              <label
+                className="hidden items-center gap-1 pr-1 text-[10px] text-[#9aa3b2] sm:flex"
+                title="Velocidad de paneo automático al arrastrar cables cerca del borde"
+              >
+                <span>Auto-paneo</span>
+                <select
+                  aria-label="Velocidad de paneo automático"
+                  value={String(autoPanSpeed)}
+                  onChange={(e) => setAutoPanSpeed(Number(e.target.value))}
+                  className="h-7 rounded border border-[#343a46] bg-[#181b22] px-1 text-[10px] text-[#cbd5e1] outline-none focus:border-[#38bdf8]"
+                >
+                  <option value="0.5">0.5x</option>
+                  <option value="1">1x</option>
+                  <option value="1.8">1.8x</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                aria-label="Alejar editor de nodos"
+                onClick={() => zoomBy(-0.15)}
+                className="h-8 w-8 rounded border border-[#343a46] bg-[#181b22] text-sm text-[#cbd5e1] hover:border-[#38bdf8]"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                aria-label="Restablecer zoom y paneo"
+                onClick={fitGraph}
+                className="h-8 min-w-12 rounded border border-[#343a46] bg-[#181b22] px-1 text-[10px] text-[#cbd5e1] hover:border-[#38bdf8]"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                aria-label="Acercar editor de nodos"
+                onClick={() => zoomBy(0.15)}
+                className="h-8 w-8 rounded border border-[#343a46] bg-[#181b22] text-sm text-[#cbd5e1] hover:border-[#38bdf8]"
+              >
+                +
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Multi-selection bar */}
         {selectedNodeIds.size > 1 && (

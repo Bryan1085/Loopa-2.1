@@ -957,5 +957,47 @@ describe('LOOPA Nodes procedural engine & graph validation', () => {
     });
     expect(normInst.scenes![0].objects[0].geometryOrigin).toBe('procedural_instance');
   });
+
+  it('evaluates Mesh Edit operations (Move, Rotate, Scale, Extrude, Inset, Bevel, Subdivide, and Delete) on real topology', () => {
+    const cube = createProceduralNode('cube', { x: 0, y: 0 }, 'c1');
+    const out = createProceduralNode('group_output', { x: 400, y: 0 }, 'out');
+
+    const evalEdit = (op: string, params: Record<string, unknown> = {}) => {
+      const edit = createProceduralNode('mesh_edit', { x: 200, y: 0 }, 'me');
+      edit.params = { operation: op, domain: 'face', ...params };
+      let g: ProceduralNodeGraph = { nodes: [cube, edit, out], links: [] };
+      g = wire(g, 'c1', 'geometry', 'me', 'geometry');
+      g = wire(g, 'me', 'geometry', 'out', 'geometry');
+      const res = evaluateProceduralNodeGraph(g);
+      expect(res.ok).toBe(true);
+      return res;
+    };
+
+    const rExtrude = evalEdit('extrude', { distance: 0.5 });
+    expect(rExtrude.faceCount).toBe(30); // all faces extruded
+
+    const rInset = evalEdit('inset', { thickness: 0.3, depth: 0.2 });
+    expect(rInset.faceCount).toBe(30);
+
+    const rBevel = evalEdit('bevel', { width: 0.1, segments: 1 });
+    expect(rBevel.ok).toBe(true);
+    expect(rBevel.faceCount).toBeGreaterThan(6);
+
+    const rSubdiv = evalEdit('subdivide', { cuts: 1 });
+    expect(rSubdiv.ok).toBe(true);
+    expect(rSubdiv.faceCount).toBe(24);
+
+    const rMove = evalEdit('move', { translation: [0, 1, 0] });
+    expect(rMove.ok).toBe(true);
+
+    const rRotate = evalEdit('rotate', { rotation: [0, 45, 0] });
+    expect(rRotate.ok).toBe(true);
+
+    const rScale = evalEdit('scale', { scale: [1.2, 1.2, 1.2] });
+    expect(rScale.ok).toBe(true);
+
+    const rDel = evalEdit('delete', { delete_mode: 'only_faces' });
+    expect(rDel.ok).toBe(true);
+  });
 });
 

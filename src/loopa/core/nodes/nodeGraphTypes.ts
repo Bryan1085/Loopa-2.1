@@ -56,6 +56,7 @@ export type NativeProceduralNodeType =
   | 'object_info'
   | 'separate_xyz'
   | 'math'
+  | 'mesh_edit'
   | 'group_output';
 
 export type ProceduralNodeType = NativeProceduralNodeType | (string & {});
@@ -626,6 +627,100 @@ export function getArrayNodeMeta(mode: unknown): {
   };
 }
 
+export type MeshEditOperation =
+  | 'move'
+  | 'rotate'
+  | 'scale'
+  | 'extrude'
+  | 'inset'
+  | 'bevel'
+  | 'subdivide'
+  | 'merge'
+  | 'dissolve'
+  | 'delete'
+  | 'loop_cut'
+  | 'bridge';
+
+export function normalizeMeshEditOperation(val: unknown): MeshEditOperation {
+  const ops: MeshEditOperation[] = [
+    'move',
+    'rotate',
+    'scale',
+    'extrude',
+    'inset',
+    'bevel',
+    'subdivide',
+    'merge',
+    'dissolve',
+    'delete',
+    'loop_cut',
+    'bridge',
+  ];
+  if (typeof val === 'string' && (ops as string[]).includes(val)) {
+    return val as MeshEditOperation;
+  }
+  return 'extrude';
+}
+
+export function getMeshEditMeta(operation: unknown): {
+  operation: MeshEditOperation;
+  inputs: ProceduralSocketDefinition[];
+  outputs: ProceduralSocketDefinition[];
+} {
+  const op = normalizeMeshEditOperation(operation);
+  let opInputs: ProceduralSocketDefinition[] = [];
+
+  if (op === 'move') {
+    opInputs = [{ id: 'translation', name: 'Translation', type: 'vector', defaultValue: [0, 0, 0] }];
+  } else if (op === 'rotate') {
+    opInputs = [{ id: 'rotation', name: 'Rotation (°)', type: 'vector', defaultValue: [0, 0, 0] }];
+  } else if (op === 'scale') {
+    opInputs = [{ id: 'scale', name: 'Scale', type: 'vector', defaultValue: [1, 1, 1] }];
+  } else if (op === 'extrude') {
+    opInputs = [{ id: 'distance', name: 'Distance', type: 'float', defaultValue: 0.35 }];
+  } else if (op === 'inset') {
+    opInputs = [
+      { id: 'thickness', name: 'Thickness', type: 'float', defaultValue: 0.25 },
+      { id: 'depth', name: 'Depth', type: 'float', defaultValue: 0 },
+    ];
+  } else if (op === 'bevel') {
+    opInputs = [
+      { id: 'width', name: 'Width', type: 'float', defaultValue: 0.2 },
+      { id: 'segments', name: 'Segments', type: 'integer', defaultValue: 1 },
+    ];
+  } else if (op === 'subdivide') {
+    opInputs = [
+      { id: 'cuts', name: 'Cuts', type: 'integer', defaultValue: 1 },
+      { id: 'smoothness', name: 'Smoothness', type: 'float', defaultValue: 0 },
+    ];
+  } else if (op === 'dissolve') {
+    opInputs = [{ id: 'max_angle', name: 'Max Angle (°)', type: 'float', defaultValue: 5 }];
+  } else if (op === 'loop_cut') {
+    opInputs = [
+      { id: 'cuts', name: 'Cuts', type: 'integer', defaultValue: 1 },
+      { id: 'slide', name: 'Slide', type: 'float', defaultValue: 0 },
+    ];
+  } else if (op === 'bridge') {
+    opInputs = [
+      { id: 'segments', name: 'Segments', type: 'integer', defaultValue: 1 },
+      { id: 'smoothness', name: 'Smoothness', type: 'float', defaultValue: 0 },
+    ];
+  }
+
+  return {
+    operation: op,
+    inputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'selection', name: 'Selection', type: 'boolean', defaultValue: true },
+      ...opInputs,
+    ],
+    outputs: [
+      { id: 'geometry', name: 'Geometry', type: 'geometry' },
+      { id: 'selection', name: 'Selection', type: 'boolean' },
+    ],
+  };
+}
+
 export const PROCEDURAL_NODE_DEFINITIONS: ProceduralNodeDefinition[] = [
   {
     type: 'cube',
@@ -856,6 +951,33 @@ export const PROCEDURAL_NODE_DEFINITIONS: ProceduralNodeDefinition[] = [
     inputs: [{ id: 'geometry', name: 'Instances', type: 'geometry' }],
     outputs: [{ id: 'geometry', name: 'Geometry', type: 'geometry' }],
     defaultParams: {},
+  },
+  {
+    type: 'mesh_edit',
+    title: 'Mesh Edit',
+    category: 'operations',
+    description: 'Edita geometría de malla mediante operaciones avanzadas sobre vértices, aristas y caras.',
+    inputs: getMeshEditMeta('extrude').inputs,
+    outputs: getMeshEditMeta('extrude').outputs,
+    defaultParams: {
+      operation: 'extrude',
+      domain: 'face',
+      translation: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      distance: 0.35,
+      axis: 'normal',
+      individual: true,
+      thickness: 0.25,
+      depth: 0,
+      width: 0.2,
+      segments: 1,
+      cuts: 1,
+      smoothness: 0,
+      max_angle: 5,
+      slide: 0,
+      delete_mode: 'all',
+    },
   },
   {
     type: 'distribute_points_on_faces',
@@ -1103,6 +1225,14 @@ export function resolveDynamicProceduralNodeDefinition(
       outputs: meta.outputs,
     };
   }
+  if (baseDef.type === 'mesh_edit') {
+    const meta = getMeshEditMeta(params?.operation);
+    return {
+      ...baseDef,
+      inputs: meta.inputs,
+      outputs: meta.outputs,
+    };
+  }
   return baseDef;
 }
 
@@ -1261,6 +1391,15 @@ export const PROCEDURAL_NUMERIC_PARAM_SPECS: Record<string, ProceduralNumericPar
   'array.angle': { min: -360, max: 360, step: 1, decimals: 1 },
   'array.rotation': { min: -180, max: 180, step: 1, decimals: 1 },
   'array.scale': { min: 0.1, max: 3, step: 0.05, decimals: 2 },
+  'mesh_edit.distance': { min: -10, max: 10, step: 0.05, decimals: 2 },
+  'mesh_edit.thickness': { min: 0.01, max: 0.95, step: 0.01, decimals: 2, clampMin: 0.01, clampMax: 0.99 },
+  'mesh_edit.depth': { min: -10, max: 10, step: 0.05, decimals: 2 },
+  'mesh_edit.width': { min: 0.01, max: 5, step: 0.05, decimals: 2, clampMin: 0.001 },
+  'mesh_edit.segments': { min: 1, max: 8, step: 1, decimals: 0, clampMin: 1, clampMax: 16 },
+  'mesh_edit.cuts': { min: 1, max: 16, step: 1, decimals: 0, clampMin: 1, clampMax: 32 },
+  'mesh_edit.smoothness': { min: 0, max: 1, step: 0.05, decimals: 2, clampMin: 0, clampMax: 1 },
+  'mesh_edit.max_angle': { min: 0, max: 90, step: 0.5, decimals: 1, clampMin: 0, clampMax: 180 },
+  'mesh_edit.slide': { min: -1, max: 1, step: 0.05, decimals: 2, clampMin: -1, clampMax: 1 },
 };
 
 export function getProceduralNumericParamSpec(

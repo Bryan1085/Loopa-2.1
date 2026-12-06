@@ -5,7 +5,17 @@
 
 import * as THREE from 'three';
 import { evaluateNoiseSample } from '../materials/proceduralTextures';
-import { extrudeMesh, subdivideMesh } from '../mesh/advancedOperations';
+import {
+  bevelMesh,
+  bridgeEdgeLoopsMesh,
+  extrudeMesh,
+  findFirstValidLoopEdge,
+  insetFacesMesh,
+  limitedDissolveMesh,
+  loopCutMesh,
+  mergeVerticesMesh,
+  subdivideMesh,
+} from '../mesh/advancedOperations';
 import {
   canonicalEdgeKey,
   EditableMesh,
@@ -13,7 +23,10 @@ import {
   Vec2,
   Vec3,
 } from '../mesh/EditableMesh';
-import { computeDerivedEditSelection } from '../mesh/operations';
+import {
+  applyTransformToVertices,
+  computeDerivedEditSelection,
+} from '../mesh/operations';
 import { createCylinderMesh, createTorusMesh, createUVSphereMesh } from '../mesh/primitives';
 import {
   buildTransformRefsFromObjects,
@@ -52,6 +65,7 @@ import {
   getMathOperationMeta,
   MathOperationId,
   normalizeMathOperationId,
+  normalizeMeshEditOperation,
   normalizePrimitiveGeneratorKind,
   ProceduralNodeGraph,
   ProceduralNodeItem,
@@ -1498,6 +1512,183 @@ export function evaluateProceduralNodeGraph(
         }
         mesh.clearCustomNormals();
         mesh.rebuildIndices();
+        outputValue = mesh.toJSON();
+        break;
+      }
+
+      case 'mesh_edit': {
+        const geom = ensureSerializedMesh(getInput('geometry', null), 'Mesh Edit');
+        if (!geom) {
+          outputValue = null;
+          break;
+        }
+        const operation = normalizeMeshEditOperation(node.params?.operation);
+        const domain = normalizeGeometrySelectionDomain(node.params?.domain);
+        let mesh = EditableMesh.fromJSON(geom);
+        const resolved = resolveSelectionForMesh(node, mesh, domain, getInput);
+        const selIds = resolved.ids;
+        const selDomain = resolved.domain;
+
+        switch (operation) {
+          case 'move': {
+            const tr = toVec3(getInput('translation', [0, 0, 0], ctx), [0, 0, 0]);
+            if (selIds.size > 0 && (Math.abs(tr[0]) > 1e-8 || Math.abs(tr[1]) > 1e-8 || Math.abs(tr[2]) > 1e-8)) {
+              const vertIds = mesh.getVertexIdsFromSelection(selDomain, selIds);
+              const mat = new THREE.Matrix4().makeTranslation(tr[0], tr[1], tr[2]);
+              const pivot = mesh.computeCentroid(vertIds) ?? [0, 0, 0];
+              applyTransformToVertices(mesh, vertIds, mat, pivot);
+            }
+            break;
+          }
+          case 'rotate': {
+            const rot = toVec3(getInput('rotation', [0, 0, 0], ctx), [0, 0, 0]);
+            if (selIds.size > 0 && (Math.abs(rot[0]) > 1e-8 || Math.abs(rot[1]) > 1e-8 || Math.abs(rot[2]) > 1e-8)) {
+              const vertIds = mesh.getVertexIdsFromSelection(selDomain, selIds);
+              const quat = new THREE.Quaternion().setFromEuler(
+                new THREE.Euler(
+                  rot[0] * DEG_TO_RAD,
+                  rot[1] * DEG_TO_RAD,
+                  rot[2] * DEG_TO_RAD,
+                  'XYZ',
+                ),
+              );
+              const mat = new THREE.Matrix4().makeRotationFromQuaternion(quat);
+              const pivot = mesh.computeCentroid(vertIds) ?? [0, 0, 0];
+              applyTransformToVertices(mesh, vertIds, mat, pivot);
+            }
+            break;
+          }
+          case 'scale': {
+            const sc = toVec3(getInput('scale', [1, 1, 1], ctx), [1, 1, 1]);
+            if (selIds.size > 0 && (Math.abs(sc[0] - 1) > 1e-8 || Math.abs(sc[1] - 1) > 1e-8 || Math.abs(sc[2] - 1) > 1e-8)) {
+              const vertIds = mesh.getVertexIdsFromSelection(selDomain, selIds);
+              const mat = new THREE.Matrix4().makeScale(sc[0], sc[1], sc[2]);
+              const pivot = mesh.computeCentroid(vertIds) ?? [0, 0, 0];
+              applyTransformToVertices(mesh, vertIds, mat, pivot);
+            }
+            break;
+          }
+          case 'extrude': {
+            const distance = toNum(getInput('distance', 0.35, ctx), 0.35);
+            const individual = toBool(node.params?.individual, true);
+            const axisRaw = node.params?.axis;
+            const axis =
+              axisRaw === 'x' || axisRaw === 'y' || axisRaw === 'z' || axisRaw === 'normal'
+                ? axisRaw
+                : 'normal';
+            if (selIds.size > 0 && Math.abs(distance) > 1e-6) {
+              mesh = extrudeMesh(mesh, selDomain, selIds, { distance, axis, individual }).mesh;
+            }
+            break;
+          }
+          case 'inset': {
+            const thickness = toNum(getInput('thickness', 0.25, ctx), 0.25);
+            const depth = toNum(getInput('depth', 0, ctx), 0);
+            const individual = toBool(node.params?.individual, false);
+            if (selIds.size > 0) {
+              mesh = insetFacesMesh(mesh, selDomain, selIds, { thickness, depth, individual }).mesh;
+            }
+            break;
+          }
+          case 'bevel': {
+            const width = toNum(getInput('width', 0.2, ctx), 0.2);
+            const segments = Math.max(1, Math.round(toNum(getInput('segments', 1, ctx), 1)));
+            const profile = toNum(getInput('profile', 0.5, ctx), 0.5);
+            if (selIds.size > 0) {
+              mesh = bevelMesh(mesh, selDomain, selIds, { width, segments, profile, clampOverlap: true }).mesh;
+            }
+            break;
+          }
+          case 'subdivide': {
+            const cuts = Math.max(1, Math.round(toNum(getInput('cuts', 1, ctx), 1)));
+            const smoothness = toNum(getInput('smoothness', 0, ctx), 0);
+            if (selIds.size > 0) {
+              mesh = subdivideMesh(mesh, selDomain, selIds, { cuts, smoothness, fractal: 0 }).mesh;
+            }
+            break;
+          }
+          case 'merge': {
+            if (selIds.size >= 2) {
+              mesh = mergeVerticesMesh(mesh, selDomain, selIds, { mode: 'center' }).mesh;
+            }
+            break;
+          }
+          case 'dissolve': {
+            const maxAngleDeg = toNum(getInput('max_angle', 5, ctx), 5);
+            const res = limitedDissolveMesh(mesh, selDomain, selIds, {
+              maxAngleDeg,
+              dissolveVertices: true,
+              scope: selIds.size > 0 ? 'selection' : 'all',
+            });
+            if (!res.error) mesh = res.result.mesh;
+            break;
+          }
+          case 'delete': {
+            if (selIds.size > 0) {
+              const deleteMode = normalizeDeleteGeometryMode(node.params?.delete_mode);
+              if (selDomain === 'vertex') {
+                mesh.deleteVertices(selIds);
+              } else if (selDomain === 'edge') {
+                mesh.deleteEdges(selIds);
+              } else {
+                if (deleteMode === 'only_faces') {
+                  mesh.deleteFaces(selIds);
+                } else {
+                  mesh.deleteFacesWithUnusedGeometry(selIds);
+                }
+              }
+            }
+            break;
+          }
+          case 'loop_cut': {
+            const cuts = Math.max(1, Math.round(toNum(getInput('cuts', 1, ctx), 1)));
+            const slide = toNum(getInput('slide', 0, ctx), 0);
+            const edgeId = findFirstValidLoopEdge(
+              mesh,
+              selDomain === 'edge' ? selIds : undefined,
+            );
+            if (edgeId) {
+              const lcRes = loopCutMesh(mesh, { edgeId, cuts, slide });
+              if (!lcRes.error) mesh = lcRes.result.mesh;
+            }
+            break;
+          }
+          case 'bridge': {
+            const segments = Math.max(1, Math.round(toNum(getInput('segments', 1, ctx), 1)));
+            const smoothness = toNum(getInput('smoothness', 0, ctx), 0);
+            if (selIds.size >= 2) {
+              const brRes = bridgeEdgeLoopsMesh(mesh, selDomain, selIds, {
+                segments,
+                smoothness,
+                twistOffset: 0,
+                reverseOrder: false,
+              });
+              if (!brRes.error) mesh = brRes.result.mesh;
+            }
+            break;
+          }
+        }
+
+        mesh.clearCustomNormals();
+        mesh.rebuildIndices();
+
+        if (socketId === 'selection') {
+          outputValue = buildSelectionMaskFromMesh({
+            mesh,
+            domain: selDomain,
+            mode: 'mask',
+            targetIndex: 0,
+            rangeStart: 0,
+            rangeEnd: 2,
+            invert: false,
+            evalMask: (idx) => {
+              const elId = getDomainElementId(mesh, selDomain, idx);
+              return Boolean(elId && selIds.has(elId));
+            },
+          });
+          break;
+        }
+
         outputValue = mesh.toJSON();
         break;
       }

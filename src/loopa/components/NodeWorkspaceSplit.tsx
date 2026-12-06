@@ -111,13 +111,29 @@ export const NodeWorkspaceSplit: React.FC<NodeWorkspaceSplitProps> = ({
         <div
           data-testid="node-world-viewport"
           aria-label="Mundo 3D"
-          className="h-full min-h-0 min-w-[260px] overflow-hidden transition-all duration-200"
+          className="relative h-full min-h-0 min-w-[260px] overflow-hidden transition-all duration-200"
           style={{
             display: sceneVisible ? 'block' : 'none',
             flex: `0 0 ${sceneRatio * 100}%`,
           }}
         >
           {children}
+          {sceneVisible && inlineToggleCount === 0 && (
+            <button
+              type="button"
+              data-testid="node-toggle-3d-viewport"
+              aria-label="Ocultar visor 3D"
+              title="Ocultar visor 3D y expandir el editor de nodos"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setSceneVisible(false);
+              }}
+              className="absolute top-3 right-3 z-30 flex h-10 w-10 items-center justify-center rounded-full border-2 border-[#38bdf8]/70 bg-[#181b22]/90 text-[#cbd5e1] shadow-lg backdrop-blur-sm hover:border-[#38bdf8] hover:bg-[#252a34] hover:text-white touch-manipulation"
+            >
+              <EyeOff className="h-5 w-5 text-[#38bdf8]" />
+            </button>
+          )}
         </div>
 
         <div
@@ -150,24 +166,7 @@ export const NodeWorkspaceSplit: React.FC<NodeWorkspaceSplitProps> = ({
           onPointerMove={resizeFromPointer}
           onPointerUp={stopResizing}
           onPointerCancel={stopResizing}
-        >
-          {sceneVisible && inlineToggleCount === 0 && (
-            <button
-              type="button"
-              data-testid="node-toggle-3d-viewport"
-              aria-label="Ocultar visor 3D"
-              title="Ocultar visor 3D y expandir el editor de nodos"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                setSceneVisible(false);
-              }}
-              className="absolute left-1/2 top-3 z-30 flex h-11 w-11 -translate-x-1/2 touch-manipulation items-center justify-center rounded-full border-2 border-[#38bdf8]/70 bg-[#181b22] text-[#cbd5e1] shadow-lg hover:border-[#38bdf8] hover:bg-[#252a34] hover:text-white"
-            >
-              <EyeOff className="h-5 w-5 text-[#38bdf8]" />
-            </button>
-          )}
-        </div>
+        />
 
         {!sceneVisible && inlineToggleCount === 0 && (
           <button

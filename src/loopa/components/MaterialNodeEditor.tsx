@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, PanelTop, PanelTopClose, Plus, Trash2, X } from "lucide-react";
 import {
   areMaterialSocketTypesCompatible,
   connectMaterialNodeSockets,
@@ -641,6 +641,7 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
   const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(() => new Set());
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [physicalModifiers, setPhysicalModifiers] = useState<TouchModifierState>({
     shift: false,
@@ -3571,86 +3572,139 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
       data-testid="material-node-canvas-shell"
       className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#121418]"
     >
-      <div
-        className={`pointer-events-none absolute ${toolbarPositionClass} z-20 flex flex-wrap items-center justify-between gap-2`}
-      >
+      {toolbarCollapsed ? (
         <div
           onPointerDown={(event) => event.stopPropagation()}
-          className="pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-md border border-[#2b2e36] bg-[#16181d]/90 p-1 shadow-md backdrop-blur-sm"
+          className={`pointer-events-none absolute ${toolbarPositionClass} z-20 flex items-center gap-1.5 justify-end`}
         >
-          {splitContext && (
+          <button
+            type="button"
+            data-testid="material-node-toolbar-add-btn"
+            aria-label="Añadir nuevo nodo"
+            title="Añadir nuevo nodo al grafo de materiales"
+            onClick={() => {
+              const bounds = canvasViewportRef.current?.getBoundingClientRect();
+              const cx = bounds ? bounds.width / 2 : 200;
+              const cy = bounds ? bounds.height / 2 : 200;
+              setSpawnPopup({
+                fromNodeId: graph.nodes[0]?.id ?? "output",
+                fromSocket: "base_color",
+                direction: "input",
+                socketType: "color",
+                canvasPos: {
+                  x: (cx - pan.x) / zoom,
+                  y: (cy - pan.y) / zoom,
+                },
+              });
+            }}
+            className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-md border border-[#5ecd6e]/70 bg-[#16181d]/95 text-[#5ecd6e] shadow-xl backdrop-blur-sm hover:border-[#5ecd6e] hover:bg-[#253129] hover:text-white"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            data-testid="material-node-toolbar-expand-btn"
+            aria-label="Mostrar botones del visor"
+            title="Mostrar botones y controles del visor de nodos"
+            onClick={() => setToolbarCollapsed(false)}
+            className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-md border border-[#5ecd6e]/70 bg-[#16181d]/95 px-3 text-[11px] font-semibold text-[#e2f5e6] shadow-xl backdrop-blur-sm hover:border-[#5ecd6e] hover:bg-[#252a34] hover:text-white"
+          >
+            <PanelTop className="h-4 w-4 text-[#5ecd6e]" />
+            <span>Mostrar botones</span>
+          </button>
+        </div>
+      ) : (
+        <div
+          className={`pointer-events-none absolute ${toolbarPositionClass} z-20 flex flex-wrap items-center justify-between gap-2`}
+        >
+          <div
+            onPointerDown={(event) => event.stopPropagation()}
+            className="pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-md border border-[#2b2e36] bg-[#16181d]/90 p-1 shadow-md backdrop-blur-sm"
+          >
+            {splitContext && (
+              <button
+                type="button"
+                data-testid="material-toggle-3d-viewport"
+                aria-label={splitContext.sceneVisible ? "Ocultar visor 3D" : "Mostrar visor 3D"}
+                title={
+                  splitContext.sceneVisible
+                    ? "Ocultar el visor 3D y ampliar el editor de nodos"
+                    : "Mostrar el visor 3D conservando la escena y el tamaño anterior"
+                }
+                onClick={splitContext.toggleSceneVisible}
+                className="flex min-h-10 shrink-0 items-center gap-2 rounded-md border border-[#5ecd6e]/70 bg-[#1c2320] px-3 text-[11px] font-semibold text-[#e2f5e6] hover:border-[#5ecd6e] hover:bg-[#253129] hover:text-white shadow-sm touch-manipulation"
+              >
+                {splitContext.sceneVisible ? (
+                  <EyeOff aria-hidden="true" className="h-4 w-4 text-[#5ecd6e]" />
+                ) : (
+                  <Eye aria-hidden="true" className="h-4 w-4 text-[#5ecd6e]" />
+                )}
+                <span>{splitContext.sceneVisible ? "Ocultar visor 3D" : "Mostrar visor 3D"}</span>
+              </button>
+            )}
+            {toolbarStart}
+            {addNodeSelect}
+          </div>
+          <div
+            onPointerDown={(event) => event.stopPropagation()}
+            className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-md border border-[#2b2e36] bg-[#16181d]/90 p-1 shadow-md backdrop-blur-sm"
+          >
             <button
               type="button"
-              data-testid="material-toggle-3d-viewport"
-              aria-label={splitContext.sceneVisible ? "Ocultar visor 3D" : "Mostrar visor 3D"}
-              title={
-                splitContext.sceneVisible
-                  ? "Ocultar el visor 3D y ampliar el editor de nodos"
-                  : "Mostrar el visor 3D conservando la escena y el tamaño anterior"
-              }
-              onClick={splitContext.toggleSceneVisible}
-              className="flex min-h-10 shrink-0 items-center gap-2 rounded-md border border-[#5ecd6e]/70 bg-[#1c2320] px-3 text-[11px] font-semibold text-[#e2f5e6] hover:border-[#5ecd6e] hover:bg-[#253129] hover:text-white shadow-sm touch-manipulation"
+              aria-label="Ocultar botones del visor"
+              title="Ocultar los botones y controles superiores para ampliar el editor de nodos"
+              onClick={() => setToolbarCollapsed(true)}
+              className="flex h-8 items-center gap-1 rounded border border-[#343a46] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] hover:border-[#5ecd6e] hover:text-white"
             >
-              {splitContext.sceneVisible ? (
-                <EyeOff aria-hidden="true" className="h-4 w-4 text-[#5ecd6e]" />
-              ) : (
-                <Eye aria-hidden="true" className="h-4 w-4 text-[#5ecd6e]" />
-              )}
-              <span>{splitContext.sceneVisible ? "Ocultar visor 3D" : "Mostrar visor 3D"}</span>
+              <PanelTopClose className="h-3.5 w-3.5 text-[#5ecd6e]" />
+              <span className="hidden sm:inline">Ocultar botones</span>
             </button>
-          )}
-          {toolbarStart}
-          {addNodeSelect}
-        </div>
-        <div
-          onPointerDown={(event) => event.stopPropagation()}
-          className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-md border border-[#2b2e36] bg-[#16181d]/90 p-1 shadow-md backdrop-blur-sm"
-        >
-          <label
-            className="hidden sm:flex items-center gap-1 pr-1 text-[10px] text-[#9aa3b2]"
-            title="Velocidad de paneo automático al arrastrar conexiones cerca de los bordes"
-          >
-            <span>Auto-paneo</span>
-            <select
-              aria-label="Velocidad de paneo automático"
-              value={String(autoPanSpeed)}
-              onChange={(event) => setAutoPanSpeed(Number(event.target.value))}
-              className="h-7 rounded border border-[#343a46] bg-[#181b22] px-1 text-[10px] text-[#cbd5e1] outline-none focus:border-[#5ecd6e]"
+            <label
+              className="hidden sm:flex items-center gap-1 pr-1 text-[10px] text-[#9aa3b2]"
+              title="Velocidad de paneo automático al arrastrar conexiones cerca de los bordes"
             >
-              <option value="0.5">0.5x</option>
-              <option value="1">1x</option>
-              <option value="1.8">1.8x</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            aria-label="Alejar el editor de nodos"
-            onClick={() => zoomBy(-0.15)}
-            className="h-8 w-8 rounded border border-[#343a46] bg-[#181b22] text-sm text-[#cbd5e1] hover:border-[#5ecd6e]"
-          >
-            −
-          </button>
-          <button
-            type="button"
-            aria-label="Restablecer zoom y paneo"
-            onClick={() => {
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
-            }}
-            className="h-8 min-w-12 rounded border border-[#343a46] bg-[#181b22] px-1 text-[10px] text-[#cbd5e1] hover:border-[#5ecd6e]"
-          >
-            {Math.round(zoom * 100)}%
-          </button>
-          <button
-            type="button"
-            aria-label="Acercar el editor de nodos"
-            onClick={() => zoomBy(0.15)}
-            className="h-8 w-8 rounded border border-[#343a46] bg-[#181b22] text-sm text-[#cbd5e1] hover:border-[#5ecd6e]"
-          >
-            +
-          </button>
+              <span>Auto-paneo</span>
+              <select
+                aria-label="Velocidad de paneo automático"
+                value={String(autoPanSpeed)}
+                onChange={(event) => setAutoPanSpeed(Number(event.target.value))}
+                className="h-7 rounded border border-[#343a46] bg-[#181b22] px-1 text-[10px] text-[#cbd5e1] outline-none focus:border-[#5ecd6e]"
+              >
+                <option value="0.5">0.5x</option>
+                <option value="1">1x</option>
+                <option value="1.8">1.8x</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              aria-label="Alejar el editor de nodos"
+              onClick={() => zoomBy(-0.15)}
+              className="h-8 w-8 rounded border border-[#343a46] bg-[#181b22] text-sm text-[#cbd5e1] hover:border-[#5ecd6e]"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              aria-label="Restablecer zoom y paneo"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+              className="h-8 min-w-12 rounded border border-[#343a46] bg-[#181b22] px-1 text-[10px] text-[#cbd5e1] hover:border-[#5ecd6e]"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              aria-label="Acercar el editor de nodos"
+              onClick={() => zoomBy(0.15)}
+              className="h-8 w-8 rounded border border-[#343a46] bg-[#181b22] text-sm text-[#cbd5e1] hover:border-[#5ecd6e]"
+            >
+              +
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {selectedNodeIds.size > 1 && (
         <div
