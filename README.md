@@ -24,3 +24,9 @@ cd <repository-name>
 npm i
 npm run dev
 ```
+
+## Vercel preview
+
+The Vercel deployment serves the built app and its API/WebSocket routes. Companion and project-sync sessions use Redis so multiple function instances can share device state. Configure `REDIS_URL` in the Vercel **Preview** environment before deploying a preview; keep it out of source control and local logs.
+
+Run `vercel` from the linked project directory to create a preview. Test that preview before using `vercel --prod`; production deployment is a separate, explicit step. If Vercel Deployment Protection is enabled, each device must be authenticated to access the preview.

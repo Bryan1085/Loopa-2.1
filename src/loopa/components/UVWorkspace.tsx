@@ -14,6 +14,8 @@ import React, {
 import {
   CheckCircle2,
   Crosshair,
+  Eye,
+  EyeOff,
   FlipHorizontal,
   FlipVertical,
   Image as ImageIcon,
@@ -101,19 +103,33 @@ function readUVSplitRatio(): number {
 export interface UVQuickAccessState {
   hasMesh: boolean;
   selectionMode: UVSelectMode;
+  uvSubMode: EditSelectionSubMode;
   transformTool: UVTransformTool;
   boxSelectActive: boolean;
   showChecker: boolean;
+  multiSelectMode: boolean;
+  keepConnected: boolean;
   selectedCount: number;
   canSyncTo3D: boolean;
+  zoomPercent: number;
 }
 
 export interface UVWorkspaceHandle {
   unwrap: (type: UVProjectionType) => void;
   pack: () => void;
   setSelectionMode: (mode: UVSelectMode) => void;
+  setUvSubMode: (mode: EditSelectionSubMode) => void;
   setTransformTool: (tool: UVTransformTool) => void;
   toggleBoxSelect: () => void;
+  toggleMultiSelect: () => void;
+  toggleKeepConnected: () => void;
+  fit01: () => void;
+  frameAll: () => void;
+  resetView: () => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  reset3DView: () => void;
+  weldSelected: () => void;
   selectAll: () => void;
   deselectAll: () => void;
   invertSelection: () => void;
@@ -130,6 +146,10 @@ interface UVWorkspaceProps {
   objectTransform?: ObjectTransform;
   materialAsset?: MaterialAsset | null;
   materials?: MaterialAsset[];
+  materialBackgroundMode?: 'default' | 'color' | 'transparent';
+  materialBackgroundColor?: string;
+  materialEnvironmentRotation?: number;
+  materialEnvironmentIntensity?: number;
   objectPrimaryMaterialId?: string | null;
   onCreateMaterial?: (
     initial?: Partial<Omit<MaterialAsset, 'id'>>,
@@ -170,6 +190,10 @@ export const UVWorkspace = forwardRef<UVWorkspaceHandle, UVWorkspaceProps>(
       objectTransform,
       materialAsset,
       materials,
+      materialBackgroundMode = 'default',
+      materialBackgroundColor = '#15181e',
+      materialEnvironmentRotation = 0,
+      materialEnvironmentIntensity = 1,
       objectPrimaryMaterialId,
       onCreateMaterial,
       onUpdateMaterial,
@@ -212,6 +236,7 @@ export const UVWorkspace = forwardRef<UVWorkspaceHandle, UVWorkspaceProps>(
     const [keepConnected, setKeepConnected] = useState(true);
     const [boxSelectActive, setBoxSelectActive] = useState(false);
     const [uvSplitRatio, setUvSplitRatio] = useState(readUVSplitRatio);
+    const [showSync3DViewport, setShowSync3DViewport] = useState(true);
     const [splitOrientation, setSplitOrientation] = useState<'horizontal' | 'vertical'>(() =>
       typeof window !== 'undefined' && window.innerWidth >= 768 ? 'horizontal' : 'vertical',
     );
@@ -685,11 +710,21 @@ export const UVWorkspace = forwardRef<UVWorkspaceHandle, UVWorkspaceProps>(
       pack: handlePack,
       setSelectionMode: (mode) =>
         setSelection((prev) => (isEditingMode ? { ...prev, mode } : prev)),
+      setUvSubMode,
       setTransformTool: (tool) => {
         setBoxSelectActive(false);
         setTransformTool(tool);
       },
       toggleBoxSelect: () => setBoxSelectActive((prev) => !prev),
+      toggleMultiSelect: () => setMultiSelectMode((prev) => !prev),
+      toggleKeepConnected: () => setKeepConnected((prev) => !prev),
+      fit01: () => uvCanvasRef.current?.fit01(),
+      frameAll: () => uvCanvasRef.current?.frameAll(),
+      resetView: () => uvCanvasRef.current?.resetView(),
+      zoomIn: () => uvCanvasRef.current?.zoomIn(),
+      zoomOut: () => uvCanvasRef.current?.zoomOut(),
+      reset3DView: () => sync3DViewportRef.current?.resetCamera(),
+      weldSelected: handleWeldUVVertices,
       selectAll: () => {
         if (activeMesh) {
           handleSelectionChange(selectAllUV(activeMesh, selection, islands));
@@ -716,8 +751,18 @@ export const UVWorkspace = forwardRef<UVWorkspaceHandle, UVWorkspaceProps>(
         unwrap: (type) => actionsRef.current?.unwrap(type),
         pack: () => actionsRef.current?.pack(),
         setSelectionMode: (mode) => actionsRef.current?.setSelectionMode(mode),
+        setUvSubMode: (mode) => actionsRef.current?.setUvSubMode(mode),
         setTransformTool: (tool) => actionsRef.current?.setTransformTool(tool),
         toggleBoxSelect: () => actionsRef.current?.toggleBoxSelect(),
+        toggleMultiSelect: () => actionsRef.current?.toggleMultiSelect(),
+        toggleKeepConnected: () => actionsRef.current?.toggleKeepConnected(),
+        fit01: () => actionsRef.current?.fit01(),
+        frameAll: () => actionsRef.current?.frameAll(),
+        resetView: () => actionsRef.current?.resetView(),
+        zoomIn: () => actionsRef.current?.zoomIn(),
+        zoomOut: () => actionsRef.current?.zoomOut(),
+        reset3DView: () => actionsRef.current?.reset3DView(),
+        weldSelected: () => actionsRef.current?.weldSelected(),
         selectAll: () => actionsRef.current?.selectAll(),
         deselectAll: () => actionsRef.current?.deselectAll(),
         invertSelection: () => actionsRef.current?.invertSelection(),
@@ -732,21 +777,29 @@ export const UVWorkspace = forwardRef<UVWorkspaceHandle, UVWorkspaceProps>(
       onQuickStateChange?.({
         hasMesh: Boolean(activeMesh),
         selectionMode: selection.mode,
+        uvSubMode,
         transformTool,
         boxSelectActive,
         showChecker,
+        multiSelectMode,
+        keepConnected,
         selectedCount,
         canSyncTo3D: Boolean(activeMesh && onSync3DSelection),
+        zoomPercent,
       });
     }, [
       activeMesh,
       boxSelectActive,
+      keepConnected,
+      multiSelectMode,
       onQuickStateChange,
       onSync3DSelection,
       selectedCount,
       selection.mode,
       showChecker,
       transformTool,
+      uvSubMode,
+      zoomPercent,
     ]);
 
     const handleSyncTo3D = () => {
@@ -1436,7 +1489,11 @@ export const UVWorkspace = forwardRef<UVWorkspaceHandle, UVWorkspaceProps>(
             {/* Visor 1: Editor UV 2D */}
             <div
               className="relative min-w-0 min-h-0 flex"
-              style={{ flex: `0 0 ${uvSplitRatio * 100}%` }}
+              style={{
+                flex: showSync3DViewport
+                  ? `0 0 ${uvSplitRatio * 100}%`
+                  : '1 1 0%',
+              }}
             >
               <div
                 inert={!isEditingMode}
@@ -1484,6 +1541,7 @@ export const UVWorkspace = forwardRef<UVWorkspaceHandle, UVWorkspaceProps>(
 
             <div
               role="separator"
+              className="relative z-20 shrink-0 touch-none bg-[#2b2e36] hover:bg-[#5ecd6e] focus-visible:bg-[#5ecd6e] transition-colors cursor-row-resize md:cursor-col-resize h-2 md:h-auto md:w-2"
               aria-label="Cambiar proporción entre el editor UV y el visor 3D"
               aria-orientation={splitOrientation === 'horizontal' ? 'vertical' : 'horizontal'}
               aria-valuemin={splitMinPercent}
@@ -1495,31 +1553,60 @@ export const UVWorkspace = forwardRef<UVWorkspaceHandle, UVWorkspaceProps>(
               onPointerUp={handleSplitPointerUp}
               onPointerCancel={handleSplitPointerUp}
               onKeyDown={handleSplitKeyDown}
-              className="z-20 shrink-0 touch-none bg-[#2b2e36] hover:bg-[#5ecd6e] focus-visible:bg-[#5ecd6e] transition-colors cursor-row-resize md:cursor-col-resize h-2 md:h-auto md:w-2"
               data-testid="uv-viewport-splitter"
-            />
+            >
+              <button
+                type="button"
+                data-testid="uv-toggle-3d-viewport"
+                aria-label={
+                  showSync3DViewport ? 'Ocultar visor 3D' : 'Mostrar visor 3D'
+                }
+                title={
+                  showSync3DViewport ? 'Ocultar visor 3D' : 'Mostrar visor 3D'
+                }
+                onPointerDown={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setShowSync3DViewport((visible) => !visible);
+                }}
+                className="absolute left-1/2 top-1/2 z-30 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#454b58] bg-[#181a1f] text-[#cbd5e1] shadow-lg hover:border-[#5ecd6e] hover:text-[#5ecd6e]"
+              >
+                {showSync3DViewport ? (
+                  <EyeOff className="h-4 w-4" />
+                ) : (
+                  <Eye className="h-4 w-4" />
+                )}
+              </button>
+            </div>
 
             {/* Visor 2: Modelo 3D Sincronizado */}
-            <div className="flex-1 min-h-0 min-w-0 md:min-w-[190px] flex">
-              <UVSync3DViewport
-                ref={sync3DViewportRef}
-                objectId={objectId}
-                objectName={objectName}
-                mesh={activeMesh}
-                objectTransform={objectTransform}
-                materialAsset={activeMaterialAsset}
-                materials={effectiveMaterials}
-                objectPrimaryMaterialId={objectPrimaryMaterialId ?? materialAsset?.id ?? null}
-                activeMaterialId={activeMaterialAsset?.id ?? null}
-                previewUnassignedMaterial={isPreviewingUnassignedMaterial}
-                shading={shading}
-                showChecker={showChecker}
-                uvSelection={selection}
-                islands={islands}
-                multiSelectActive={multiSelectMode || uvScreenModifiers.shift}
-                onPick3DComponent={handlePick3DFromSyncViewport}
-              />
-            </div>
+            {showSync3DViewport && (
+              <div className="flex-1 min-h-0 min-w-0 md:min-w-[190px] flex">
+                <UVSync3DViewport
+                  ref={sync3DViewportRef}
+                  objectId={objectId}
+                  objectName={objectName}
+                  mesh={activeMesh}
+                  objectTransform={objectTransform}
+                  materialAsset={activeMaterialAsset}
+                  materials={effectiveMaterials}
+                  objectPrimaryMaterialId={objectPrimaryMaterialId ?? materialAsset?.id ?? null}
+                  activeMaterialId={activeMaterialAsset?.id ?? null}
+                  previewUnassignedMaterial={isPreviewingUnassignedMaterial}
+                  shading={shading}
+                  showChecker={showChecker}
+                  uvSelection={selection}
+                  islands={islands}
+                  multiSelectActive={multiSelectMode || uvScreenModifiers.shift}
+                  backgroundMode={materialBackgroundMode}
+                  backgroundColor={materialBackgroundColor}
+                  environmentRotation={materialEnvironmentRotation}
+                  environmentIntensity={materialEnvironmentIntensity}
+                  onPick3DComponent={handlePick3DFromSyncViewport}
+                />
+              </div>
+            )}
           </div>
 
           {uvToast && (

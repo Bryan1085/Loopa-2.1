@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronDown,
@@ -100,7 +101,6 @@ interface NodeEditorCanvasProps {
   interactionMode?: NodeEditorInteractionMode;
   onInteractionModeChange?: (mode: NodeEditorInteractionMode) => void;
   onSelectionCountChange?: (count: number) => void;
-  toolbarStart?: React.ReactNode;
   onOpenCustomNodeCreator?: (customNodeId: string) => void;
   onUndo?: () => void;
   onRedo?: () => void;
@@ -312,7 +312,6 @@ export const NodeEditorCanvas = forwardRef<
       interactionMode = 'select',
       onInteractionModeChange,
       onSelectionCountChange,
-      toolbarStart,
       onOpenCustomNodeCreator,
       onUndo,
       onRedo,
@@ -342,6 +341,12 @@ export const NodeEditorCanvas = forwardRef<
     const [autoPanSpeed, setAutoPanSpeed] = useState(1);
     const autoPanSpeedRef = useRef(autoPanSpeed);
     autoPanSpeedRef.current = autoPanSpeed;
+    const splitContext = useNodeWorkspaceSplit();
+    const registerInlineToggle = splitContext?.registerInlineToggle;
+    useEffect(() => {
+      if (!registerInlineToggle) return;
+      return registerInlineToggle();
+    }, [registerInlineToggle]);
 
     const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
     const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null);
@@ -535,9 +540,6 @@ export const NodeEditorCanvas = forwardRef<
       clientY: number;
     } | null>(null);
 
-    const splitContext = useNodeWorkspaceSplit();
-    const registerInlineToggle = splitContext?.registerInlineToggle;
-
     const effectiveShift =
       physicalModifiers.shift ||
       Boolean(screenModifiers?.shift) ||
@@ -568,11 +570,6 @@ export const NodeEditorCanvas = forwardRef<
         alt: effectiveAlt,
       });
     }, [effectiveAlt, effectiveCtrl, effectiveShift, onEffectiveModifiersChange]);
-
-    useEffect(() => {
-      if (!registerInlineToggle) return;
-      return registerInlineToggle();
-    }, [registerInlineToggle]);
 
     const clearHoldTimer = useCallback(() => {
       if (holdTimerRef.current !== null) {
@@ -1429,12 +1426,14 @@ export const NodeEditorCanvas = forwardRef<
       const bounds = canvasViewportRef.current?.getBoundingClientRect();
       setSpawnSearchQuery('');
       setSpawnPopup({
-        canvasPos: {
-          x: bounds ? Math.max(40, bounds.width * 0.35) : 140,
-          y: bounds ? Math.max(80, bounds.height * 0.25) : 110,
-        },
+        canvasPos: bounds
+          ? clientToCanvas(
+              bounds.left + bounds.width / 2,
+              bounds.top + bounds.height / 2,
+            )
+          : { x: 140, y: 110 },
       });
-    }, []);
+    }, [clientToCanvas]);
 
     useImperativeHandle(
       ref,
@@ -2594,13 +2593,15 @@ export const NodeEditorCanvas = forwardRef<
     }, []);
 
     const handleCanvasKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement;
+      const isInputFocused = Boolean(
+        target.closest('input, select, textarea, [contenteditable="true"]'),
+      );
+      if (isInputFocused) return;
       if (event.key === ' ') {
         event.preventDefault();
         setSpacePressed(true);
       }
-      const isInputFocused =
-        event.target instanceof HTMLElement &&
-        event.target.closest('input, select, textarea');
       if (
         (event.ctrlKey || event.metaKey) &&
         event.key.toLowerCase() === 'd' &&
@@ -2685,42 +2686,6 @@ export const NodeEditorCanvas = forwardRef<
       setConnectionError('');
     };
 
-    const addNodeSelect = (
-      <label className="flex min-w-0 items-center gap-1.5">
-        <span className="sr-only">Añadir nodo</span>
-        <select
-          aria-label="Tipo de nodo procedural para añadir"
-          defaultValue=""
-          onChange={(event) => {
-            const type = event.target.value as ProceduralNodeType;
-            if (type) addNode(type);
-            event.currentTarget.value = '';
-          }}
-          className="h-8 min-w-0 rounded border border-[#2f3440] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] outline-none focus:border-[#38bdf8]"
-        >
-          <option value="">Añadir nodo…</option>
-          {(Object.keys(PROCEDURAL_CATEGORY_LABELS) as ProceduralNodeCategory[]).map(
-            (cat) => {
-              const defs = allNodeDefinitions.filter(
-                (d) => d.category === cat,
-              );
-              if (defs.length === 0) return null;
-              return (
-                <optgroup key={cat} label={PROCEDURAL_CATEGORY_LABELS[cat]}>
-                  {defs.map((d) => (
-                    <option key={d.type} value={d.type}>
-                      {d.title}
-                    </option>
-                  ))}
-                </optgroup>
-              );
-            },
-          )}
-        </select>
-        <Plus aria-hidden="true" className="h-4 w-4 shrink-0 text-[#38bdf8]" />
-      </label>
-    );
-
     const reserveWrench = Boolean(
       splitContext && !splitContext.sceneVisible && splitContext.reserveTopLeftWrench,
     );
@@ -2735,6 +2700,45 @@ export const NodeEditorCanvas = forwardRef<
       : reserveWrench
         ? 'top-[50px] left-2 right-2 sm:top-2 sm:left-[196px]'
         : 'top-2 left-2 right-2';
+
+    const addNodeSelect = (
+      <label className="flex min-w-0 items-center gap-1.5">
+        <span className="sr-only">Añadir nodo</span>
+        <select
+          aria-label="Tipo de nodo procedural para añadir"
+          defaultValue=""
+          onChange={(event) => {
+            const type = event.currentTarget.value as ProceduralNodeType;
+            if (type) addNode(type);
+            event.currentTarget.value = '';
+          }}
+          className="h-8 min-w-0 rounded border border-[#2f3440] bg-[#181b22] px-2 text-[10px] text-[#cbd5e1] outline-none focus:border-[#38bdf8]"
+        >
+          <option value="">Añadir nodo…</option>
+          {(Object.keys(PROCEDURAL_CATEGORY_LABELS) as ProceduralNodeCategory[]).map(
+            (category) => {
+              const definitions = allNodeDefinitions.filter(
+                (definition) => definition.category === category,
+              );
+              if (definitions.length === 0) return null;
+              return (
+                <optgroup
+                  key={category}
+                  label={PROCEDURAL_CATEGORY_LABELS[category]}
+                >
+                  {definitions.map((definition) => (
+                    <option key={definition.type} value={definition.type}>
+                      {definition.title}
+                    </option>
+                  ))}
+                </optgroup>
+              );
+            },
+          )}
+        </select>
+        <Plus aria-hidden="true" className="h-4 w-4 shrink-0 text-[#38bdf8]" />
+      </label>
+    );
 
     const renderNodeControls = (
       node: ProceduralNodeItem,
@@ -4582,7 +4586,7 @@ export const NodeEditorCanvas = forwardRef<
             <button
               type="button"
               data-testid="node-toolbar-add-btn"
-              aria-label="Añadir nuevo nodo"
+              aria-label="Agregar nodo"
               title="Añadir nuevo nodo al grafo"
               onClick={openAddNodePopup}
               className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-md border border-[#38bdf8]/70 bg-[#16181d]/95 text-[#38bdf8] shadow-xl backdrop-blur-sm hover:border-[#38bdf8] hover:bg-[#252a34] hover:text-white"
@@ -4634,8 +4638,17 @@ export const NodeEditorCanvas = forwardRef<
                   </span>
                 </button>
               )}
-              {toolbarStart}
               {addNodeSelect}
+              <button
+                type="button"
+                data-testid="node-toolbar-add-btn"
+                aria-label="Agregar nodo"
+                title="Añadir nuevo nodo al grafo"
+                onClick={openAddNodePopup}
+                className="flex h-8 w-8 items-center justify-center rounded border border-[#38bdf8]/70 bg-[#15202b] text-[#38bdf8] hover:border-[#38bdf8] hover:bg-[#1e2f40] hover:text-white"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
               <button
                 type="button"
                 onClick={organizeNodes}
@@ -4798,7 +4811,6 @@ export const NodeEditorCanvas = forwardRef<
             ) : null}
           </div>
         )}
-
         {/* Evaluation / connection warnings */}
         {(!evaluation.ok || evaluation.errors.length > 0 || connectionError) && (
           <div className="pointer-events-none absolute bottom-2 left-2 z-10 max-w-[calc(100%-5rem)] space-y-1">
@@ -5250,12 +5262,7 @@ export const NodeEditorCanvas = forwardRef<
                             data-node-id={node.id}
                             data-socket-id={inp.id}
                             onPointerDown={(e) => {
-                              if (
-                                pendingConnectSocket ||
-                                interactionMode === 'connect'
-                              ) {
-                                startConnectionDrag(e, node, inp.id, 'input');
-                              }
+                              startConnectionDrag(e, node, inp.id, 'input');
                             }}
                             className={`flex items-center gap-1.5 rounded px-0.5 text-[10px] text-[#aeb4c0] ${
                               isSnapped
@@ -5365,12 +5372,7 @@ export const NodeEditorCanvas = forwardRef<
                             data-node-id={node.id}
                             data-socket-id={outp.id}
                             onPointerDown={(e) => {
-                              if (
-                                pendingConnectSocket ||
-                                interactionMode === 'connect'
-                              ) {
-                                startConnectionDrag(e, node, outp.id, 'output');
-                              }
+                              startConnectionDrag(e, node, outp.id, 'output');
                             }}
                             className={`flex items-center justify-end gap-1.5 rounded px-0.5 text-[10px] text-[#aeb4c0] ${
                               isSnapped
@@ -5418,17 +5420,25 @@ export const NodeEditorCanvas = forwardRef<
 
             {/* Compatible Node Quick-Spawn Popup */}
             {spawnPopup && (
-              <div
-                data-testid="procedural-node-spawn-popup"
-                className="absolute z-30 w-72 rounded-lg border border-[#343a46] bg-[#181b22] p-3 shadow-2xl"
-                style={{
-                  left: Math.min(canvasSize.width - 300, Math.max(20, spawnPopup.canvasPos.x)),
-                  top: Math.min(canvasSize.height - 300, Math.max(20, spawnPopup.canvasPos.y)),
-                }}
-                onPointerDown={(e) => e.stopPropagation()}
-              >
+              createPortal(
+                <div
+                  className="fixed inset-0 z-[200] flex items-center justify-center bg-black/65 p-4"
+                  onClick={() => {
+                    setSpawnPopup(null);
+                    setSpawnSearchQuery('');
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <div
+                    data-testid="procedural-node-spawn-popup"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Agregar nodo"
+                    className="flex h-[min(78dvh,44rem)] w-[min(44rem,calc(100vw-2rem))] flex-col rounded-2xl border border-[#3b4352] bg-[#181b22] p-4 shadow-2xl sm:p-5"
+                    onClick={(event) => event.stopPropagation()}
+                  >
                 <div className="flex items-center justify-between border-b border-[#2f3440] pb-2">
-                  <span className="text-[11px] font-bold text-[#d7dbe3]">
+                  <span className="text-base font-bold text-[#d7dbe3]">
                     {spawnPopup.socketType
                       ? `Añadir nodo compatible (${spawnPopup.socketType})`
                       : 'Añadir nodo procedural'}
@@ -5448,15 +5458,16 @@ export const NodeEditorCanvas = forwardRef<
                 <div className="py-2">
                   <input
                     type="text"
-                    placeholder="Buscar nodo…"
-                    aria-label="Buscar nodo compatible"
+                    inputMode="search"
+                    placeholder="Buscar nodo por nombre o categoría…"
+                    aria-label="Buscar nodo por nombre o categoría"
                     value={spawnSearchQuery}
                     onChange={(e) => setSpawnSearchQuery(e.target.value)}
-                    className="h-7 w-full rounded border border-[#343a46] bg-[#121418] px-2 text-[10px] text-[#cbd5e1] outline-none focus:border-[#38bdf8]"
+                    className="h-12 w-full rounded-lg border border-[#343a46] bg-[#121418] px-3 text-sm text-[#cbd5e1] outline-none focus:border-[#38bdf8]"
                     autoFocus
                   />
                 </div>
-                <div className="max-h-56 space-y-1 overflow-y-auto">
+                <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
                   {allNodeDefinitions
                     .filter((def) => {
                       if (spawnPopup.socketType && spawnPopup.direction) {
@@ -5491,14 +5502,14 @@ export const NodeEditorCanvas = forwardRef<
                         key={def.type}
                         type="button"
                         onClick={() => spawnNodeFromPopup(def.type)}
-                        className="flex w-full flex-col gap-0.5 rounded p-1.5 text-left hover:bg-[#252a35]"
+                        className="flex min-h-14 w-full flex-col gap-1 rounded-lg border border-transparent p-3 text-left hover:border-[#38bdf8]/40 hover:bg-[#252a35]"
                       >
                         <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-bold text-[#cbd5e1]">
+                          <span className="text-sm font-bold text-[#cbd5e1]">
                             {def.title}
                           </span>
                           <span
-                            className="rounded px-1.5 py-0.5 text-[8px] font-semibold uppercase text-[#111318]"
+                            className="rounded px-2 py-1 text-[9px] font-semibold uppercase text-[#111318]"
                             style={{
                               backgroundColor: getProceduralNodeCategoryColor(
                                 def.category,
@@ -5508,13 +5519,46 @@ export const NodeEditorCanvas = forwardRef<
                             {PROCEDURAL_CATEGORY_LABELS[def.category]}
                           </span>
                         </div>
-                        <span className="text-[9px] text-[#8e95a2]">
+                        <span className="text-xs text-[#8e95a2]">
                           {def.description}
                         </span>
                       </button>
                     ))}
+                  {allNodeDefinitions.filter((def) => {
+                    if (spawnPopup.socketType && spawnPopup.direction) {
+                      const compatible =
+                        spawnPopup.direction === 'output'
+                          ? def.inputs.some((input) =>
+                              areProceduralSocketTypesCompatible(
+                                spawnPopup.socketType!,
+                                input.type,
+                              ),
+                            )
+                          : def.outputs.some((output) =>
+                              areProceduralSocketTypesCompatible(
+                                output.type,
+                                spawnPopup.socketType!,
+                              ),
+                            );
+                      if (!compatible) return false;
+                    }
+                    const query = spawnSearchQuery.trim().toLowerCase();
+                    return (
+                      !query ||
+                      def.title.toLowerCase().includes(query) ||
+                      def.category.toLowerCase().includes(query) ||
+                      def.description.toLowerCase().includes(query)
+                    );
+                  }).length === 0 && (
+                    <p className="px-3 py-8 text-center text-sm text-[#8e95a2]">
+                      No se encontraron nodos con esa búsqueda.
+                    </p>
+                  )}
                 </div>
-              </div>
+                  </div>
+                </div>,
+                document.body,
+              )
             )}
           </div>
         </div>

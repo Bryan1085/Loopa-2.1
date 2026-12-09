@@ -564,6 +564,10 @@ export const DEFAULT_MODELER_SETTINGS: ModelerSettings = {
   showGrid: true,
   showAxes: true,
   cleanBlackViewport: false,
+  materialBackgroundMode: 'default',
+  materialBackgroundColor: '#15181e',
+  materialEnvironmentRotation: 0,
+  materialEnvironmentIntensity: 1,
   xrayEditMode: false,
   gizmoSize: 1.25,
   snapEnabled: false,
@@ -701,6 +705,26 @@ export function loadSettingsLocally(): ModelerSettings {
       ...parsed,
       displayMode,
       cleanBlackViewport: Boolean(parsed.cleanBlackViewport),
+      materialBackgroundMode:
+        parsed.materialBackgroundMode === 'color' ||
+        parsed.materialBackgroundMode === 'transparent'
+          ? parsed.materialBackgroundMode
+          : 'default',
+      materialBackgroundColor:
+        typeof parsed.materialBackgroundColor === 'string' &&
+        /^#[0-9a-f]{6}$/i.test(parsed.materialBackgroundColor)
+          ? parsed.materialBackgroundColor
+          : DEFAULT_MODELER_SETTINGS.materialBackgroundColor,
+      materialEnvironmentRotation:
+        typeof parsed.materialEnvironmentRotation === 'number' &&
+        Number.isFinite(parsed.materialEnvironmentRotation)
+          ? Math.max(-180, Math.min(180, parsed.materialEnvironmentRotation))
+          : DEFAULT_MODELER_SETTINGS.materialEnvironmentRotation,
+      materialEnvironmentIntensity:
+        typeof parsed.materialEnvironmentIntensity === 'number' &&
+        Number.isFinite(parsed.materialEnvironmentIntensity)
+          ? Math.max(0, Math.min(2.5, parsed.materialEnvironmentIntensity))
+          : DEFAULT_MODELER_SETTINGS.materialEnvironmentIntensity,
       xrayEditMode: displayMode === 'xray',
       xrayTransparency: normalizeXrayTransparency(parsed.xrayTransparency),
       showWireframeOverlay: Boolean(parsed.showWireframeOverlay),

@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
@@ -175,6 +179,7 @@ export interface ViewportCallbacks {
   onOpenContextMenu: (info: ViewportContextInfo) => void;
   onModifierStateChange?: (modifiers: TouchModifierState) => void;
   onAltTap?: () => void;
+  onSelectConnectedComponent?: (componentId: string) => void;
   onTrackballActiveChange?: (active: boolean) => void;
   onModalTransformStatusChange?: (status: ModalTransformStatus | null) => void;
   onCompleteModalTransform?: (committed: boolean) => void;
@@ -328,6 +333,9 @@ export class ViewportEngine {
   private isSoftwareGl: boolean;
 
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer;
+  private renderPass: RenderPass;
+  private bloomPass: UnrealBloomPass;
   private scene: THREE.Scene;
   private perspectiveCamera: THREE.PerspectiveCamera;
   private orthographicCamera: THREE.OrthographicCamera;
@@ -392,6 +400,9 @@ export class ViewportEngine {
     >
   >();
   private materialAssetMap = new Map<string, MaterialAsset>();
+  private materialBloomStrength = 0;
+  private materialBloomRadius = 0.4;
+  private materialBloomThreshold = 0.85;
   private materialMissingOutputIds = new Set<string>();
   private missingOutputCheckerTexture: THREE.Texture | null = null;
   private missingOutputCheckerMaterial: THREE.MeshStandardMaterial | null = null;
@@ -563,6 +574,7 @@ export class ViewportEngine {
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(width, height);
@@ -604,6 +616,34 @@ export class ViewportEngine {
     this.orthographicCamera.position.copy(this.perspectiveCamera.position);
     this.orthographicCamera.lookAt(...this.initialCameraTarget);
     this.activeCamera = this.perspectiveCamera;
+
+    this.composer = new EffectComposer(this.renderer);
+    this.renderPass = new RenderPass(this.scene, this.activeCamera);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0,
+      0.4,
+      0.85,
+    );
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+    this.composer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
+    );
+    this.composer.setSize(width, height);
+
+    this.composer = new EffectComposer(this.renderer);
+    this.renderPass = new RenderPass(this.scene, this.activeCamera);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0,
+      0.4,
+      0.85,
+    );
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
 
     // 3-Point Studio Lighting + Soft Fill (Z-up), tuned per viewportProfile
     this.hemiLight = new THREE.HemisphereLight(0xa6bddb, 0x262930, 0.8);
@@ -1033,7 +1073,19 @@ export class ViewportEngine {
         const ctrlActive = effective.ctrl;
         this.performTapSelection(clientX, clientY, pointerType, additive, false, ctrlActive);
       },
-      onAltTap: () => {
+      onAltTap: (clientX, clientY, pointerType) => {
+        if (this.workMode === 'edit') {
+          if (this.loopCutPreviewMode) return;
+          const componentId = this.hitTestEditComponent(
+            clientX,
+            clientY,
+            pointerType,
+          );
+          if (componentId) {
+            this.callbacks.onSelectConnectedComponent?.(componentId);
+          }
+          return;
+        }
         this.callbacks.onAltTap?.();
       },
       onTwoFingerTap: () => {
@@ -1529,7 +1581,8 @@ export class ViewportEngine {
   }
 
   private applyViewportProfile(): void {
-    const isMaterials = this.viewportProfile === 'materials';
+    const isMaterials =
+      this.viewportProfile === 'materials' || this.displayMode === 'material';
     if (isMaterials) {
       this.hemiLight.color.setHex(0xdbeafe);
       this.hemiLight.groundColor.setHex(0x1e222b);
@@ -4218,7 +4271,10 @@ export class ViewportEngine {
       prevProp.falloff !== nextProp.falloff ||
       prevProp.connectedOnly !== nextProp.connectedOnly;
     this.proportionalSettings = nextProp;
+    const wasMaterialPreview = this.displayMode === 'material';
     this.displayMode = params.settings.displayMode ?? 'solid';
+    const materialPreviewChanged =
+      wasMaterialPreview !== (this.displayMode === 'material');
     this.xrayTransparency = Math.max(10, Math.min(90, params.settings.xrayTransparency ?? 50));
     this.showFaceOrientation = Boolean(params.settings.showFaceOrientation);
     this.showWireframeOverlay = Boolean(params.settings.showWireframeOverlay);
@@ -4263,8 +4319,46 @@ export class ViewportEngine {
       } else {
         this.applyViewportProfile();
       }
-    } else if (profileChanged) {
+    } else if (profileChanged || materialPreviewChanged) {
       this.applyViewportProfile();
+    }
+    if (cleanBlack) {
+      this.renderer.setClearColor(0x000000, 1);
+    } else if (nextProfile === 'materials' || this.displayMode === 'material') {
+      const backgroundMode = params.settings.materialBackgroundMode ?? 'default';
+      const backgroundColor =
+        backgroundMode === 'color'
+          ? params.settings.materialBackgroundColor ?? '#15181e'
+          : '#15181e';
+      if (backgroundMode === 'transparent') {
+        this.scene.background = null;
+        this.scene.fog = null;
+        this.renderer.setClearColor(0x000000, 0);
+      } else {
+        const color = new THREE.Color(backgroundColor);
+        this.scene.background = color;
+        this.scene.fog = new THREE.FogExp2(color, 0.011);
+        this.renderer.setClearColor(color, 1);
+      }
+      this.scene.environmentIntensity = THREE.MathUtils.clamp(
+        params.settings.materialEnvironmentIntensity ?? 1,
+        0,
+        2.5,
+      );
+      this.scene.environmentRotation.set(
+        0,
+        0,
+        THREE.MathUtils.degToRad(
+          THREE.MathUtils.clamp(
+            params.settings.materialEnvironmentRotation ?? 0,
+            -180,
+            180,
+          ),
+        ),
+      );
+    } else if (profileChanged || materialPreviewChanged) {
+      this.scene.environmentRotation.set(0, 0, 0);
+      this.renderer.setClearColor(0x1d1f24, 1);
     }
     this.gridHelper.visible = cleanBlack ? false : params.settings.showGrid;
     this.axesGroup.visible = cleanBlack ? false : params.settings.showAxes;
@@ -4508,6 +4602,7 @@ export class ViewportEngine {
   private syncSharedMaterials(materials: MaterialAsset[]): void {
     this.materialAssetMap.clear();
     this.materialMissingOutputIds.clear();
+    this.materialBloomStrength = 0;
     for (const mat of materials) {
       this.materialAssetMap.set(mat.id, mat);
       let threeMat = this.sharedMaterials.get(mat.id);
@@ -4532,6 +4627,12 @@ export class ViewportEngine {
             emissionIntensity: mat.emissiveIntensity ?? 0,
           };
       const textureDataUrl = surface.baseColorTextureUrl;
+      const bloomStrength = surface.bloomStrength ?? 0;
+      if (bloomStrength > this.materialBloomStrength) {
+        this.materialBloomStrength = bloomStrength;
+        this.materialBloomRadius = surface.bloomRadius ?? 0.4;
+        this.materialBloomThreshold = surface.bloomThreshold ?? 0.85;
+      }
       const opacity = Math.max(0.02, Math.min(1, surface.opacity ?? 1));
       const isTransparent = opacity < 0.999;
       const effectiveMetalness = surface.metallicTextureUrl ? 1 : surface.metallic;
@@ -4651,6 +4752,9 @@ export class ViewportEngine {
         ? (extSurface.displacementScale ?? 0.04)
         : 0;
     }
+    this.bloomPass.strength = this.materialBloomStrength;
+    this.bloomPass.radius = this.materialBloomRadius;
+    this.bloomPass.threshold = this.materialBloomThreshold;
   }
 
   private resolveViewportMultiresLevel(objData: SceneObjectData): number {
@@ -6613,6 +6717,7 @@ export class ViewportEngine {
 
     this.projection = next;
     this.orbitControls.object = this.activeCamera;
+    this.renderPass.camera = this.activeCamera;
     this.transformControls.camera = this.activeCamera;
     this.rotateGizmoControls.camera = this.activeCamera;
     this.scaleGizmoControls.camera = this.activeCamera;
@@ -6675,6 +6780,7 @@ export class ViewportEngine {
     this.orthographicCamera.updateProjectionMatrix();
 
     this.renderer.setSize(width, height);
+    this.composer.setSize(width, height);
     this.requestRender();
   }
 
@@ -6822,7 +6928,14 @@ export class ViewportEngine {
         this.proportionalRing.quaternion.copy(this.activeCamera.quaternion);
       }
       this.updateSculptCursorScreenSize();
-      this.renderer.render(this.scene, this.activeCamera);
+      if (
+        (this.viewportProfile === 'materials' || this.displayMode === 'material') &&
+        this.materialBloomStrength > 0
+      ) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.activeCamera);
+      }
 
       const done = () => {
         this.renderBusy = false;
@@ -6949,6 +7062,7 @@ export class ViewportEngine {
     this.unregisterCachePurgeHook = null;
     this.multiresLodCache = new WeakMap();
 
+    this.composer.dispose();
     this.renderer.dispose();
     if (dom.parentElement === this.container) {
       this.container.removeChild(dom);

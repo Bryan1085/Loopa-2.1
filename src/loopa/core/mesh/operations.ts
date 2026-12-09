@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { EditableMesh, Vec3 } from './EditableMesh';
+import {
+  EditableMesh,
+  MeshEdge,
+  MeshFace,
+  Vec3,
+} from './EditableMesh';
 
 export type EditSelectionMode = 'vertex' | 'edge' | 'face';
 
@@ -202,6 +207,175 @@ export function selectConnectedComponents(
     }
   }
   return resultFaces;
+}
+
+export interface DuplicatedMeshComponents {
+  vertexIds: Map<string, string>;
+  edgeIds: Map<string, string>;
+  faceIds: Map<string, string>;
+}
+
+export function appendMeshGeometry(
+  target: EditableMesh,
+  source: EditableMesh,
+): DuplicatedMeshComponents {
+  const vertexIds = new Map<string, string>();
+  const edgeIds = new Map<string, string>();
+  const faceIds = new Map<string, string>();
+
+  for (const vertex of source.vertices) {
+    const duplicate = target.addVertex(...vertex.position);
+    if (vertex.uv) duplicate.uv = [...vertex.uv];
+    if (vertex.normal) duplicate.normal = [...vertex.normal];
+    vertexIds.set(vertex.id, duplicate.id);
+  }
+
+  for (const face of source.faces) {
+    const mappedVertexIds: string[] = [];
+    for (const id of face.vertexIds) {
+      const mappedId = vertexIds.get(id);
+      if (!mappedId) break;
+      mappedVertexIds.push(mappedId);
+    }
+    if (mappedVertexIds.length !== face.vertexIds.length) continue;
+    const duplicate = target.addFace(mappedVertexIds, face.materialId);
+    if (!duplicate) continue;
+    copyFaceAttributes(face, duplicate);
+    faceIds.set(face.id, duplicate.id);
+  }
+
+  for (const edge of source.edges) {
+    const v0 = vertexIds.get(edge.v0);
+    const v1 = vertexIds.get(edge.v1);
+    if (!v0 || !v1) continue;
+    const duplicate = target.addEdge(v0, v1);
+    if (!duplicate) continue;
+    copyEdgeAttributes(edge, duplicate);
+    edgeIds.set(edge.id, duplicate.id);
+  }
+
+  return { vertexIds, edgeIds, faceIds };
+}
+
+export function duplicateSelectedGeometry(
+  mesh: EditableMesh,
+  mode: EditSelectionMode,
+  selectedIds: ReadonlySet<string>,
+): DuplicatedMeshComponents {
+  const verticesToCopy = new Set<string>();
+  const edgesToCopy = new Set<string>();
+  const facesToCopy = new Set<string>();
+
+  if (mode === 'vertex') {
+    for (const id of selectedIds) {
+      const vertex = mesh.getVertex(id);
+      if (vertex && !vertex.hidden) verticesToCopy.add(id);
+    }
+    for (const edge of mesh.edges) {
+      if (
+        !edge.hidden &&
+        verticesToCopy.has(edge.v0) &&
+        verticesToCopy.has(edge.v1)
+      ) {
+        edgesToCopy.add(edge.id);
+      }
+    }
+    for (const face of mesh.faces) {
+      if (
+        !face.hidden &&
+        face.vertexIds.every((id) => verticesToCopy.has(id))
+      ) {
+        facesToCopy.add(face.id);
+      }
+    }
+  } else if (mode === 'edge') {
+    for (const id of selectedIds) {
+      const edge = mesh.getEdge(id);
+      if (!edge || edge.hidden) continue;
+      edgesToCopy.add(id);
+      verticesToCopy.add(edge.v0);
+      verticesToCopy.add(edge.v1);
+    }
+    for (const face of mesh.faces) {
+      if (face.hidden) continue;
+      const faceEdges = mesh.getEdgesForFace(face.id);
+      if (faceEdges.length > 0 && faceEdges.every((id) => edgesToCopy.has(id))) {
+        facesToCopy.add(face.id);
+        for (const vertexId of face.vertexIds) {
+          verticesToCopy.add(vertexId);
+        }
+      }
+    }
+  } else {
+    for (const id of selectedIds) {
+      const face = mesh.getFace(id);
+      if (!face || face.hidden) continue;
+      facesToCopy.add(id);
+      for (const vertexId of face.vertexIds) verticesToCopy.add(vertexId);
+      for (const edgeId of mesh.getEdgesForFace(id)) edgesToCopy.add(edgeId);
+    }
+  }
+
+  if (verticesToCopy.size === 0) {
+    return {
+      vertexIds: new Map(),
+      edgeIds: new Map(),
+      faceIds: new Map(),
+    };
+  }
+
+  const vertexIds = new Map<string, string>();
+  for (const sourceId of verticesToCopy) {
+    const source = mesh.getVertex(sourceId);
+    if (!source) continue;
+    const duplicate = mesh.addVertex(...source.position);
+    if (source.uv) duplicate.uv = [...source.uv];
+    if (source.normal) duplicate.normal = [...source.normal];
+    vertexIds.set(sourceId, duplicate.id);
+  }
+
+  const faceIds = new Map<string, string>();
+  for (const sourceId of facesToCopy) {
+    const source = mesh.getFace(sourceId);
+    if (!source) continue;
+    const vertexIdsForFace: string[] = [];
+    for (const id of source.vertexIds) {
+      const duplicateId = vertexIds.get(id);
+      if (!duplicateId) break;
+      vertexIdsForFace.push(duplicateId);
+    }
+    if (vertexIdsForFace.length !== source.vertexIds.length) continue;
+    const duplicate = mesh.addFace(vertexIdsForFace, source.materialId);
+    if (!duplicate) continue;
+    copyFaceAttributes(source, duplicate);
+    faceIds.set(sourceId, duplicate.id);
+  }
+
+  const edgeIds = new Map<string, string>();
+  for (const sourceId of edgesToCopy) {
+    const source = mesh.getEdge(sourceId);
+    const v0 = source && vertexIds.get(source.v0);
+    const v1 = source && vertexIds.get(source.v1);
+    if (!source || !v0 || !v1) continue;
+    const duplicate = mesh.addEdge(v0, v1);
+    if (!duplicate) continue;
+    copyEdgeAttributes(source, duplicate);
+    edgeIds.set(sourceId, duplicate.id);
+  }
+
+  return { vertexIds, edgeIds, faceIds };
+}
+
+function copyFaceAttributes(source: MeshFace, target: MeshFace): void {
+  if (source.uvs) target.uvs = source.uvs.map((uv) => [...uv]);
+  if (source.normals) target.normals = source.normals.map((normal) => [...normal]);
+}
+
+function copyEdgeAttributes(source: MeshEdge, target: MeshEdge): void {
+  if (typeof source.bevelWeight === 'number') {
+    target.bevelWeight = source.bevelWeight;
+  }
+  if (source.isSeam) target.isSeam = true;
 }
 
 export interface DerivedEditSelection {

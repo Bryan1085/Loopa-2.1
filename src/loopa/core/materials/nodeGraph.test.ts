@@ -32,6 +32,48 @@ describe("material node graph", () => {
     });
   });
 
+  it("evaluates Bloom settings on a shader chain before Material Output", () => {
+    const material = createMaterialAsset({ id: "material-bloom" });
+    const baseGraph = createDefaultMaterialNodeGraph(material);
+    const bloomNode = {
+      id: "bloom-node",
+      type: "bloom" as const,
+      position: { x: 320, y: 120 },
+      values: { strength: 1.8, radius: 0.65, threshold: 1.2 },
+    };
+    const graphWithBloom = {
+      ...baseGraph,
+      nodes: [...baseGraph.nodes, bloomNode],
+      links: baseGraph.links.filter((link) => link.toSocket !== "surface"),
+    };
+    const shaderToBloom = connectMaterialNodeSockets(
+      graphWithBloom,
+      `${material.id}:principled`,
+      "bsdf",
+      bloomNode.id,
+      "shader",
+    );
+    expect(shaderToBloom).not.toBeNull();
+    const bloomToOutput = connectMaterialNodeSockets(
+      shaderToBloom!,
+      bloomNode.id,
+      "shader",
+      `${material.id}:output`,
+      "surface",
+    );
+    expect(bloomToOutput).not.toBeNull();
+
+    expect(evaluateMaterialNodeGraph(bloomToOutput!, material)).toMatchObject({
+      ok: true,
+      outputStatus: "connected",
+      surface: {
+        bloomStrength: 1.8,
+        bloomRadius: 0.65,
+        bloomThreshold: 1.2,
+      },
+    });
+  });
+
   it("migrates existing base textures into an Image Texture node", () => {
     const imageDataUrl = "data:image/png;base64,aGVsbG8=";
     const material = createMaterialAsset({

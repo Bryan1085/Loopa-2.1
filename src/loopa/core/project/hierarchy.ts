@@ -259,6 +259,15 @@ export function createMaterialAsset(
   ) {
     asset.emissiveIntensity = Math.max(0, partial.emissiveIntensity);
   }
+  if (typeof partial?.bloomStrength === 'number' && Number.isFinite(partial.bloomStrength)) {
+    asset.bloomStrength = Math.max(0, Math.min(3, partial.bloomStrength));
+  }
+  if (typeof partial?.bloomRadius === 'number' && Number.isFinite(partial.bloomRadius)) {
+    asset.bloomRadius = Math.max(0, Math.min(1, partial.bloomRadius));
+  }
+  if (typeof partial?.bloomThreshold === 'number' && Number.isFinite(partial.bloomThreshold)) {
+    asset.bloomThreshold = Math.max(0, Math.min(5, partial.bloomThreshold));
+  }
   if (typeof partial?.textureName === 'string' && partial.textureName.trim()) {
     asset.textureName = partial.textureName.trim();
   }

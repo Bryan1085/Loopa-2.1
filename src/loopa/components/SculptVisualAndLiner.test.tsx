@@ -113,6 +113,19 @@ describe('LOOPA Sculpt Visual Brushes, Quick Remesh & Wireframe Overlay UI', () 
     fireEvent.click(screen.getByTestId('voxel-remesh-execute-btn'));
     expect(onRunVoxelRemesh).toHaveBeenCalledWith(cube.id, 0.08, true);
 
+    const onDuplicateSelectedComponents = vi.fn();
+    rerender(
+      <LeftToolSidebar
+        {...baseProps}
+        workMode="edit"
+        hasSelectedComponents
+        moduleOrder={['additional']}
+        onDuplicateSelectedComponents={onDuplicateSelectedComponents}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('sidebar-duplicate-selection'));
+    expect(onDuplicateSelectedComponents).toHaveBeenCalledTimes(1);
+
     // Compact mode also exposes quick Remesh & visual brush thumbnails
     rerender(<LeftToolSidebar {...baseProps} displayMode="compact" />);
     expect(screen.getByTestId('sculpt-quick-remesh-btn')).toBeInTheDocument();
@@ -171,6 +184,53 @@ describe('Geometry Nodes in Liner Modifiers + Aplicar Bake', () => {
 
     fireEvent.click(screen.getByTestId('liner-apply-geometry-nodes-btn'));
     expect(onApplyProceduralNodesModifier).toHaveBeenCalledWith(proceduralObj.id);
+  });
+
+  it('duplicates selected edit geometry and adds primitives to the same mesh in Edit Mode', () => {
+    const { result } = renderHook(() => useModelerStore());
+
+    act(() => {
+      result.current.addPrimitive('cube');
+    });
+
+    const objectId = result.current.selectedObjectId;
+    expect(objectId).toBeTruthy();
+    const originalObject = result.current.renderedObjects.find(
+      (object) => object.id === objectId,
+    );
+    const originalFaceCount = originalObject?.mesh.faces.length ?? 0;
+    expect(originalFaceCount).toBeGreaterThan(0);
+
+    act(() => {
+      result.current.toggleWorkMode('edit');
+    });
+    act(() => {
+      result.current.changeEditSelectionMode('face');
+    });
+    act(() => {
+      result.current.selectAllEditComponents();
+    });
+    act(() => {
+      result.current.duplicateSelectedEditComponents();
+    });
+
+    expect(result.current.workMode).toBe('edit');
+    expect(result.current.selectedComponentIds.size).toBe(originalFaceCount);
+    expect(
+      result.current.renderedObjects.find((object) => object.id === objectId)?.mesh
+        .faces.length,
+    ).toBe(originalFaceCount * 2);
+
+    act(() => {
+      result.current.addPrimitive('plane');
+    });
+
+    expect(result.current.workMode).toBe('edit');
+    expect(
+      result.current.renderedObjects.find((object) => object.id === objectId)?.mesh
+        .faces.length,
+    ).toBe(originalFaceCount * 2 + 1);
+    expect(result.current.selectedComponentIds.size).toBe(1);
   });
 
   it('bakes procedural Geometry Nodes object into an editable standard mesh with undo support', () => {

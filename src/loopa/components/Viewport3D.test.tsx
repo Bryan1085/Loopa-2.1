@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_MODELER_SETTINGS } from "../core/project/storage";
 import { Viewport3D } from "./Viewport3D";
@@ -95,6 +95,23 @@ function createViewportProps(
 }
 
 describe("Viewport3D modifier combo menu guard", () => {
+  it.each(["object", "edit"] as const)(
+    "offers primitive insertion in %s mode",
+    (workMode) => {
+      const onAddPrimitive = vi.fn();
+      render(
+        <Viewport3D
+          {...createViewportProps({ workMode, onAddPrimitive })}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("viewport-add-primitive"));
+      fireEvent.click(screen.getByRole("button", { name: /Cubo/ }));
+
+      expect(onAddPrimitive).toHaveBeenCalledWith("cube");
+    },
+  );
+
   it("does not open Modeler Ctrl+Shift or Ctrl+Alt combo menus when allowModifierComboMenus is false (Materials workspace)", () => {
     const { rerender } = render(
       <Viewport3D

@@ -5,9 +5,11 @@ import { verifyLoopaCoreSession } from '../core/coreVerify';
 import { EditableMesh, Vec3 } from '../core/mesh/EditableMesh';
 import {
   applyObjectTransformToMesh,
+  appendMeshGeometry,
   centerMeshOrigin,
   computeDerivedEditSelection,
   deleteSelectedComponents,
+  duplicateSelectedGeometry,
   EditSelectionMode,
   resolveEdgeIdsForSeamSelection,
   selectAllComponents,
@@ -397,6 +399,8 @@ export function useModelerStore() {
   const initialProject = useMemo(() => loadInitialProject(), []);
 
   const [project, setProject] = useState<ProjectData>(initialProject);
+  const projectRef = useRef(project);
+  projectRef.current = project;
 
   const lastObjectSnapshotsRef = useRef<
     Map<string, { objectVersion: number; geometryVersion: number; transformVersion: number }>
@@ -464,6 +468,8 @@ export function useModelerStore() {
   );
   const [folders, setFolders] = useState<ProjectFolder[]>([]);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const hasUnsavedChangesRef = useRef(hasUnsavedChanges);
+  hasUnsavedChangesRef.current = hasUnsavedChanges;
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(
     () => initialProject.updatedAt ?? null,
@@ -503,6 +509,8 @@ export function useModelerStore() {
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(
     () => getActiveScene(initialProject).objects[0]?.id ?? null,
   );
+  const selectedObjectIdRef = useRef(selectedObjectId);
+  selectedObjectIdRef.current = selectedObjectId;
   const [selectedObjectIds, setSelectedObjectIds] = useState<Set<string>>(() => {
     const firstId = getActiveScene(initialProject).objects[0]?.id ?? null;
     return firstId ? new Set([firstId]) : new Set();
@@ -1437,6 +1445,80 @@ export function useModelerStore() {
     [ensureBaselineForProject, hydrateProjectIntoEditor, refreshGalleryData, showToast],
   );
 
+  const importSyncedProject = useCallback(
+    async (incoming: ProjectData): Promise<ProjectData | null> => {
+      const now = Date.now();
+      const projectToImport: ProjectData = {
+        ...incoming,
+        id: generateId('proj'),
+        createdAt: now,
+        updatedAt: now,
+        lastOpenedAt: now,
+        folderId: null,
+      };
+      const res = await saveProjectAsync(projectToImport, {
+        thumbnailDataUrl: projectToImport.thumbnailDataUrl ?? null,
+        createBackup: false,
+      });
+      if (!res.ok || !res.project) {
+        showToast(res.error ?? 'No se pudo importar el proyecto sincronizado.');
+        return null;
+      }
+      hydrateProjectIntoEditor(res.project);
+      await ensureBaselineForProject(res.project);
+      await refreshGalleryData();
+      showToast(`Proyecto "${res.project.name}" sincronizado en este dispositivo`);
+      return res.project;
+    },
+    [ensureBaselineForProject, hydrateProjectIntoEditor, refreshGalleryData, showToast],
+  );
+
+  const applySyncedProject = useCallback(
+    async (incoming: ProjectData, localProjectId: string): Promise<void> => {
+      const currentProject = projectRef.current;
+      if (
+        currentProject.id === localProjectId &&
+        hasUnsavedChangesRef.current
+      ) {
+        await saveRecoveryDraftAsync(currentProject);
+      }
+      const projectToSave = syncProjectMaterialsAndObjects({
+        ...incoming,
+        id: localProjectId,
+      });
+      const res = await saveProjectAsync(projectToSave, { createBackup: false });
+      if (!res.ok || !res.project) {
+        throw new Error(res.error ?? 'No se pudo guardar el cambio sincronizado.');
+      }
+      if (projectRef.current.id === localProjectId) {
+        skipNextTimelapseEffectRef.current = true;
+        lastRecordedProjectRef.current = res.project;
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        setProject(res.project);
+        const scene = getActiveScene(res.project);
+        const selectedStillExists = scene.objects.some(
+          (object) => object.id === selectedObjectIdRef.current,
+        );
+        if (!selectedStillExists) {
+          setSingleSelectedObject(scene.objects[0]?.id ?? null);
+        }
+        setHasUnsavedChanges(false);
+        setSaveStatus('saved');
+        setLastSavedAt(res.project.updatedAt);
+        setLastSaveError(null);
+        setMeshRevision((revision) => {
+          const nextRevision = revision + 1;
+          lastAutosaveRevisionRef.current = nextRevision;
+          return nextRevision;
+        });
+        setHistoryVersion((version) => version + 1);
+      }
+      await refreshGalleryData();
+    },
+    [refreshGalleryData, setSingleSelectedObject],
+  );
+
   const openProject = useCallback(
     async (
       projectId: string,
@@ -1728,6 +1810,66 @@ export function useModelerStore() {
       options?: PrimitiveOptions,
       targetCollectionId?: string,
     ) => {
+      if (workMode === 'edit') {
+        if (!selectedObject || selectedObject.objectType !== 'mesh') {
+          showToast('Selecciona una malla para agregar geometría');
+          return;
+        }
+        if (isProceduralObject(selectedObject, activeObjects)) {
+          showToast(PROCEDURAL_PROTECTED_NOTICE);
+          return;
+        }
+        if (
+          !isManuallyEditableMeshObject(selectedObject, activeObjects) ||
+          selectedObject.locked
+        ) {
+          showToast('La malla seleccionada no se puede editar');
+          return;
+        }
+
+        const sourceObject = resolveInstanceSourceObject(
+          selectedObject,
+          activeObjects,
+        );
+        const mesh = EditableMesh.fromJSON(sourceObject.mesh);
+        const primitiveMesh = createPrimitiveMesh(type, options);
+        const addedComponents = appendMeshGeometry(mesh, primitiveMesh);
+        const selectedIds =
+          editSelectionMode === 'vertex'
+            ? addedComponents.vertexIds.values()
+            : editSelectionMode === 'edge'
+              ? addedComponents.edgeIds.values()
+              : addedComponents.faceIds.values();
+        const nextSelectedIds = new Set(selectedIds);
+
+        pushHistory(makeSnapshot());
+        const updatedMeshJson = mesh.toJSON();
+        markTimelapseOp('add_primitive', `Agregar ${PRIMITIVE_LABELS[type]} a la malla`);
+        setProject((p) =>
+          updateActiveScene(p, (scene) => {
+            const updatedScene: SceneData = {
+              ...scene,
+              objects: scene.objects.map((object) =>
+                object.id === sourceObject.id
+                  ? { ...object, mesh: updatedMeshJson, multires: undefined }
+                  : object,
+              ),
+            };
+            return applyObjectVersionsAndSyncProcedural(
+              updatedScene,
+              [sourceObject.id],
+              { geometry: true },
+              p.materials ?? projectMaterials,
+            ).nextScene;
+          }),
+        );
+        setSelectedComponentIds(nextSelectedIds);
+        setHasUnsavedChanges(true);
+        setMeshRevision((revision) => revision + 1);
+        showToast(`${PRIMITIVE_LABELS[type]} agregado a la malla`);
+        return;
+      }
+
       pushHistory(makeSnapshot());
       const mesh = createPrimitiveMesh(type, options);
       const baseName = PRIMITIVE_LABELS[type];
@@ -1785,11 +1927,15 @@ export function useModelerStore() {
       activeScene.activeCollectionId,
       activeScene.collections,
       makeSnapshot,
+      markTimelapseOp,
       projectMaterials,
       pushHistory,
       releaseScreenModifiers,
-      setSingleSelectedObject,
+      selectedObject,
       showToast,
+      setSingleSelectedObject,
+      workMode,
+      editSelectionMode,
     ],
   );
 
@@ -4551,20 +4697,96 @@ export function useModelerStore() {
     setSelectedComponentIds(new Set());
   }, []);
 
-  const selectConnectedEditComponents = useCallback(() => {
+  const selectConnectedEditComponents = useCallback(
+    (seedId?: string) => {
+      if (!selectedObject || workMode !== 'edit') return;
+      const seedIds = seedId ? new Set([seedId]) : selectedComponentIds;
+      if (seedIds.size === 0) {
+        showToast('Selecciona al menos un elemento para seleccionar conectados');
+        return;
+      }
+      const mesh = EditableMesh.fromJSON(selectedObject.mesh);
+      const connected = selectConnectedComponents(
+        mesh,
+        editSelectionMode,
+        seedIds,
+      );
+      setSelectedComponentIds(connected);
+    },
+    [editSelectionMode, selectedComponentIds, selectedObject, showToast, workMode],
+  );
+
+  const duplicateSelectedEditComponents = useCallback(() => {
     if (!selectedObject || workMode !== 'edit') return;
-    if (selectedComponentIds.size === 0) {
-      showToast('Selecciona al menos un elemento para seleccionar conectados');
+    if (isProceduralObject(selectedObject, activeObjects)) {
+      showToast(PROCEDURAL_PROTECTED_NOTICE);
       return;
     }
-    const mesh = EditableMesh.fromJSON(selectedObject.mesh);
-    const connected = selectConnectedComponents(
+    if (selectedComponentIds.size === 0) {
+      showToast('Selecciona una parte de la malla para duplicarla');
+      return;
+    }
+
+    const sourceObject = resolveInstanceSourceObject(selectedObject, activeObjects);
+    const mesh = EditableMesh.fromJSON(sourceObject.mesh);
+    const duplicateMaps = duplicateSelectedGeometry(
       mesh,
       editSelectionMode,
       selectedComponentIds,
     );
-    setSelectedComponentIds(connected);
-  }, [editSelectionMode, selectedComponentIds, selectedObject, showToast, workMode]);
+    const duplicateMap =
+      editSelectionMode === 'vertex'
+        ? duplicateMaps.vertexIds
+        : editSelectionMode === 'edge'
+          ? duplicateMaps.edgeIds
+          : duplicateMaps.faceIds;
+    const duplicatedSelection = new Set(
+      Array.from(selectedComponentIds)
+        .map((id) => duplicateMap.get(id))
+        .filter((id): id is string => Boolean(id)),
+    );
+    if (duplicatedSelection.size === 0) {
+      showToast('No se pudo duplicar la selección de malla');
+      return;
+    }
+
+    pushHistory(makeSnapshot());
+    const updatedMeshJson = mesh.toJSON();
+    markTimelapseOp('duplicate_mesh_components', 'Duplicar selección de malla');
+    setProject((projectData) =>
+      updateActiveScene(projectData, (scene) => {
+        const updatedScene: SceneData = {
+          ...scene,
+          objects: scene.objects.map((object) =>
+            object.id === sourceObject.id
+              ? { ...object, mesh: updatedMeshJson, multires: undefined }
+              : object,
+          ),
+        };
+        return applyObjectVersionsAndSyncProcedural(
+          updatedScene,
+          [sourceObject.id],
+          { geometry: true },
+          projectData.materials ?? projectMaterials,
+        ).nextScene;
+      }),
+    );
+    setSelectedComponentIds(duplicatedSelection);
+    setHasUnsavedChanges(true);
+    setMeshRevision((revision) => revision + 1);
+    showToast('Malla duplicada en la misma posición; usa Mover para separarla');
+  }, [
+    activeObjects,
+    editSelectionMode,
+    makeSnapshot,
+    markTimelapseOp,
+    projectMaterials,
+    pushHistory,
+    selectedComponentIds,
+    selectedObject,
+    showToast,
+    workMode,
+  ]);
 
   const selectAllSceneObjects = useCallback(() => {
     if (workMode !== 'object') return;
@@ -8145,6 +8367,8 @@ export function useModelerStore() {
     saveProjectWithEcosystem,
     enterAppWorkMode,
     createProject,
+    importSyncedProject,
+    applySyncedProject,
     openProject,
     applyRecoveryDraft,
     discardRecoveryDraft,
@@ -8221,6 +8445,7 @@ export function useModelerStore() {
     selectAllEditComponents,
     deselectAllEditComponents,
     selectConnectedEditComponents,
+    duplicateSelectedEditComponents,
     selectAllSceneObjects,
     deselectAllSceneObjects,
     deleteSelectedEditComponents,

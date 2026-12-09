@@ -69,6 +69,7 @@ export type MaterialNodeType =
   | 'material_output'
   | 'principled_bsdf'
   | 'emission'
+  | 'bloom'
   | 'image_texture'
   | 'noise_texture'
   | 'voronoi_texture'
@@ -128,6 +129,9 @@ export interface MaterialAsset {
   opacity?: number;
   emissiveColor?: string;
   emissiveIntensity?: number;
+  bloomStrength?: number;
+  bloomRadius?: number;
+  bloomThreshold?: number;
   textureName?: string;
   textureDataUrl?: string;
   nodeGraph?: MaterialNodeGraph;
@@ -503,6 +507,10 @@ export interface ModelerSettings {
   showGrid: boolean;
   showAxes: boolean;
   cleanBlackViewport?: boolean;
+  materialBackgroundMode?: 'default' | 'color' | 'transparent';
+  materialBackgroundColor?: string;
+  materialEnvironmentRotation?: number;
+  materialEnvironmentIntensity?: number;
   xrayEditMode: boolean;
   gizmoSize: number;
   snapEnabled: boolean;

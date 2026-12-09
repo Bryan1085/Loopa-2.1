@@ -163,7 +163,7 @@ export const ConnectedDevicesModal: React.FC<ConnectedDevicesModalProps> = ({
             <div className="flex items-center justify-between w-full text-xs">
               <span className="font-semibold text-[#e4e6eb] flex items-center gap-1.5">
                 <QrCode className="w-4 h-4 text-[#5ecd6e]" />
-                <span>Emparejar celular</span>
+                <span>Principal · mostrar QR</span>
               </span>
               {pairing && (
                 <span
@@ -247,8 +247,7 @@ export const ConnectedDevicesModal: React.FC<ConnectedDevicesModalProps> = ({
             )}
 
             <p className="text-[11px] text-[#8e95a2] leading-relaxed">
-              Abre <strong className="text-[#cbd5e1]">/companion</strong> en tu celular dentro de la misma red Wi-Fi y toca{' '}
-              <strong className="text-[#5ecd6e]">Conectar a LOOPA</strong>. Token de un solo uso.
+              En el dispositivo secundario abre <strong className="text-[#cbd5e1]">/companion</strong> y toca <strong className="text-[#5ecd6e]">Escanear QR del principal</strong>. Ambos deben estar en la misma red Wi-Fi.
             </p>
 
             {error && (
@@ -280,7 +279,7 @@ export const ConnectedDevicesModal: React.FC<ConnectedDevicesModalProps> = ({
                 <div className="rounded-xl border border-dashed border-[#2f3440] bg-[#16181d] p-5 text-center space-y-2">
                   <Smartphone className="w-6 h-6 text-[#6e7685] mx-auto" />
                   <p className="text-xs text-[#9ca3af] leading-relaxed">
-                    Ningún dispositivo Companion conectado todavía. Escanea el QR para vincular tu celular como panel de control.
+                    Ningún dispositivo Companion conectado todavía. Escanea este QR desde el dispositivo secundario para vincularlo como visor y panel de control.
                   </p>
                 </div>
               ) : (

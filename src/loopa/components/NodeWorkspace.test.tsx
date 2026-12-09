@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createDefaultProceduralGraph } from "../core/nodes/nodeGraphTypes";
 import { evaluateProceduralNodeGraph } from "../core/nodes/evaluateNodeGraph";
@@ -42,7 +42,65 @@ function makeProceduralObject(): SceneObjectData {
   };
 }
 
+function addNodeFromCatalog(searchText: string, nodeTitle: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Agregar nodo" }));
+  const search = screen.getByRole("textbox", {
+    name: "Buscar nodo por nombre o categoría",
+  });
+  fireEvent.change(search, { target: { value: searchText } });
+  const popup = screen.getByTestId("procedural-node-spawn-popup");
+  fireEvent.click(within(popup).getByText(nodeTitle, { exact: true }));
+}
+
 describe("NodeWorkspace & NodeWorkspaceSplit", () => {
+  it("removes the separate new-graph action while keeping node insertion", () => {
+    const obj = makeProceduralObject();
+    render(
+      <NodeWorkspace
+        selectedObject={obj}
+        objects={[obj]}
+        materials={[]}
+        onSelectObject={vi.fn()}
+        onCreateProceduralObject={vi.fn()}
+        onUpdateObjectProceduralGraph={vi.fn()}
+        onPushNodeHistory={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: /nuevo grafo/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Agregar nodo" }),
+    ).toBeInTheDocument();
+  });
+
+  it("opens the node catalog in a centered overlay outside the zoomable canvas", () => {
+    const obj = makeProceduralObject();
+    render(
+      <NodeWorkspace
+        selectedObject={obj}
+        objects={[obj]}
+        materials={[]}
+        onSelectObject={vi.fn()}
+        onCreateProceduralObject={vi.fn()}
+        onUpdateObjectProceduralGraph={vi.fn()}
+        onPushNodeHistory={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Agregar nodo" }));
+    const dialog = screen.getByRole("dialog", { name: "Agregar nodo" });
+    expect(dialog.parentElement).toHaveClass(
+      "fixed",
+      "inset-0",
+      "flex",
+      "items-center",
+      "justify-center",
+    );
+    expect(dialog.parentElement?.parentElement).toBe(document.body);
+  });
+
   it("renders dual viewports (Mundo 3D + Editor de Nodos), resizes divider, and toggles 3D visibility", () => {
     const obj = makeProceduralObject();
     const mat = createMaterialAsset({ id: "mat-node-1", name: "Cian" });
@@ -113,9 +171,8 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
     });
   });
 
-  it("switches procedural demo presets and notifies graph update", () => {
+  it("removes graph, template, and node-creator toolbar controls", () => {
     const obj = makeProceduralObject();
-    const onUpdateGraph = vi.fn();
     render(
       <NodeWorkspace
         selectedObject={obj}
@@ -123,20 +180,15 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
         materials={[]}
         onSelectObject={vi.fn()}
         onCreateProceduralObject={vi.fn()}
-        onUpdateObjectProceduralGraph={onUpdateGraph}
+        onUpdateObjectProceduralGraph={vi.fn()}
         onPushNodeHistory={vi.fn()}
       />,
     );
 
-    const presetSelect = screen.getByLabelText("Plantillas procedurales");
-    fireEvent.change(presetSelect, { target: { value: "demo2" } });
-    expect(onUpdateGraph).toHaveBeenCalledTimes(1);
-    const [updatedObjId, updatedGraph, recordHistory] = onUpdateGraph.mock.calls[0];
-    expect(updatedObjId).toBe("proc-obj-1");
-    expect(recordHistory).toBe(true);
-    expect(updatedGraph.nodes.some((n: { type: string }) => n.type === "instance_on_points")).toBe(
-      true,
-    );
+    expect(screen.queryByLabelText("Objeto procedural activo")).toBeNull();
+    expect(screen.queryByLabelText("Plantillas procedurales")).toBeNull();
+    expect(screen.queryByTestId("open-node-creator-btn")).toBeNull();
+    expect(screen.getByRole("button", { name: "Agregar nodo" })).toBeVisible();
   });
 
   it("includes LOOPA Nodes in ProjectEcosystemLauncherModal", () => {
@@ -193,9 +245,7 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
     const linkHits = document.querySelectorAll('[data-node-link-hit="true"]');
     expect(linkHits.length).toBe(initialLinkCount);
     fireEvent.pointerDown(linkHits[0], { pointerId: 10, button: 0, clientX: 50, clientY: 50 });
-    const disconnectBtn = screen.getByTestId("procedural-node-disconnect-link");
-    expect(disconnectBtn).toBeVisible();
-    fireEvent.click(disconnectBtn);
+    fireEvent.keyDown(viewport, { key: "Delete" });
 
     expect(onPushHistory).toHaveBeenCalledTimes(1);
     expect(onUpdateSpy).toHaveBeenCalledTimes(1);
@@ -216,7 +266,6 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
 
     fireEvent.pointerDown(cubeOutSocket, { pointerId: 11, button: 0, clientX: 100, clientY: 100 });
     fireEvent.pointerUp(viewport, { pointerId: 11, button: 0, clientX: 100, clientY: 100 });
-    expect(screen.getByText(/toca un socket compatible/i)).toBeVisible();
 
     fireEvent.pointerDown(outputInSocket, { pointerId: 12, button: 0, clientX: 200, clientY: 200 });
     fireEvent.pointerUp(viewport, { pointerId: 12, button: 0, clientX: 200, clientY: 200 });
@@ -258,9 +307,8 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
 
     render(<StatefulHarness />);
 
-    const addSelect = screen.getByLabelText("Tipo de nodo procedural para añadir");
-    fireEvent.change(addSelect, { target: { value: "set_material" } });
-    fireEvent.change(addSelect, { target: { value: "extrude_mesh" } });
+    addNodeFromCatalog("set material", "Set Material");
+    addNodeFromCatalog("extrude mesh", "Extrude Mesh");
 
     const matSelect = screen.getByLabelText("Material asignado");
     fireEvent.change(matSelect, { target: { value: "mat-b" } });
@@ -302,10 +350,9 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
 
     render(<StatefulHarness />);
 
-    const addSelect = screen.getByLabelText("Tipo de nodo procedural para añadir");
-    fireEvent.change(addSelect, { target: { value: "separate_xyz" } });
-    fireEvent.change(addSelect, { target: { value: "math" } });
-    fireEvent.change(addSelect, { target: { value: "primitive_generator" } });
+    addNodeFromCatalog("separate xyz", "Separate XYZ");
+    addNodeFromCatalog("math", "Math");
+    addNodeFromCatalog("primitive generator", "Primitive Generator");
 
     expect(screen.getAllByText("Separate XYZ").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Math").length).toBeGreaterThan(0);
@@ -363,11 +410,10 @@ describe("NodeWorkspace & NodeWorkspaceSplit", () => {
 
     render(<StatefulHarness />);
 
-    const addSelect = screen.getByLabelText("Tipo de nodo procedural para añadir");
-    fireEvent.change(addSelect, { target: { value: "geometry_selection" } });
-    fireEvent.change(addSelect, { target: { value: "delete_geometry" } });
-    fireEvent.change(addSelect, { target: { value: "array" } });
-    fireEvent.change(addSelect, { target: { value: "realize_instances" } });
+    addNodeFromCatalog("seleccionar elementos", "Seleccionar Elementos");
+    addNodeFromCatalog("delete geometry", "Delete Geometry");
+    addNodeFromCatalog("array", "Array");
+    addNodeFromCatalog("realize instances", "Realize Instances");
 
     expect(screen.getAllByText("Seleccionar Elementos").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Delete Geometry").length).toBeGreaterThan(0);

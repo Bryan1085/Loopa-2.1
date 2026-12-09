@@ -42,7 +42,6 @@ import type { LoopaAppId } from '../core/ecosystem/types';
 import type {
   NodeEditorInteractionMode,
 } from './NodeEditorCanvas';
-import type { NodeDemoPresetId } from './NodeWorkspace';
 import {
   DeleteActionType,
   EdgeSelectionTool,
@@ -177,6 +176,7 @@ interface LeftToolSidebarProps {
     error?: string;
   }>;
   onDuplicateObject: () => void;
+  onDuplicateSelectedComponents?: () => void;
   onApplyObjectTransform: () => void;
   onCenterObjectOrigin: () => void;
   onSeparateSelectedGeometry: () => void;
@@ -193,8 +193,6 @@ interface LeftToolSidebarProps {
     onDuplicateNodes: () => void;
     onDeleteNodes: () => void;
     onOpenAddNode: () => void;
-    onLoadDemo: (demo: NodeDemoPresetId) => void;
-    onCreateProceduralObject: () => void;
   };
 }
 
@@ -377,6 +375,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
   onSetMultiresLevel,
   onRunVoxelRemesh,
   onDuplicateObject,
+  onDuplicateSelectedComponents,
   onApplyObjectTransform,
   onCenterObjectOrigin,
   onSeparateSelectedGeometry,
@@ -2270,6 +2269,25 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
             {!isCompact && <span className="truncate">Duplicar</span>}
           </button>
 
+          {workMode === 'edit' && onDuplicateSelectedComponents && (
+            <button
+              type="button"
+              data-testid="sidebar-duplicate-selection"
+              disabled={!canEditSelected || !hasSelectedComponents}
+              onClick={onDuplicateSelectedComponents}
+              aria-label="Duplicar malla seleccionada"
+              title="Duplicar malla seleccionada"
+              {...compactTipProps('Duplicar selección')}
+              className={buttonClass(
+                false,
+                !canEditSelected || !hasSelectedComponents,
+              )}
+            >
+              <Copy className="w-4 h-4 shrink-0" />
+              {!isCompact && <span className="truncate">Duplicar selección</span>}
+            </button>
+          )}
+
           <button
             type="button"
             data-testid="sidebar-apply-transform"
@@ -2435,7 +2453,7 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
 
     nodesCreate: {
       id: 'nodesCreate',
-      label: 'Crear Procedural',
+      label: 'Agregar nodo',
       icon: <Plus className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />,
       visible: isNodesApp && Boolean(nodeTools),
       renderBody: () => {
@@ -2455,59 +2473,6 @@ export const LeftToolSidebar: React.FC<LeftToolSidebarProps> = ({
               {!isCompact && <span className="truncate">Añadir nodo</span>}
             </button>
 
-            <button
-              type="button"
-              data-testid="sidebar-nodes-new-object"
-              onClick={nodeTools.onCreateProceduralObject}
-              aria-label="Crear nuevo objeto procedural"
-              title="Crear nuevo objeto procedural"
-              {...compactTipProps('Nuevo Objeto Procedural')}
-              className={buttonClass(false)}
-            >
-              <Box className="w-4 h-4 shrink-0 text-[#5ecd6e]" />
-              {!isCompact && <span className="truncate">Nuevo Objeto</span>}
-            </button>
-
-            <div className="rounded-lg bg-[#121419] border border-[#282c36] p-1 space-y-1">
-              {!isCompact && (
-                <div className="px-0.5 text-[10px] font-semibold text-[#8a93a4]">
-                  Demos procedurales
-                </div>
-              )}
-              <button
-                type="button"
-                data-testid="sidebar-nodes-demo-1"
-                onClick={() => nodeTools.onLoadDemo('demo1')}
-                title="Cargar Demo 1: Cubo subdividido y transformado"
-                {...compactTipProps('Demo 1: Cubo')}
-                className={buttonClass(false)}
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#38bdf8]" />
-                {!isCompact && <span className="truncate">Demo 1: Cubo</span>}
-              </button>
-              <button
-                type="button"
-                data-testid="sidebar-nodes-demo-2"
-                onClick={() => nodeTools.onLoadDemo('demo2')}
-                title="Cargar Demo 2: Distribución e Instancias"
-                {...compactTipProps('Demo 2: Instancias')}
-                className={buttonClass(false)}
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#34d399]" />
-                {!isCompact && <span className="truncate">Demo 2: Instancias</span>}
-              </button>
-              <button
-                type="button"
-                data-testid="sidebar-nodes-demo-3"
-                onClick={() => nodeTools.onLoadDemo('demo3')}
-                title="Cargar Demo 3: Esfera con Ruido"
-                {...compactTipProps('Demo 3: Ruido')}
-                className={buttonClass(false)}
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#a78bfa]" />
-                {!isCompact && <span className="truncate">Demo 3: Ruido</span>}
-              </button>
-            </div>
           </>
         );
       },

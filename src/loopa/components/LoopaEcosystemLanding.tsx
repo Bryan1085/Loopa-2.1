@@ -12,6 +12,7 @@ import {
   Edit2,
   Film,
   FolderOpen,
+  Link2,
   Plus,
   Search,
   Trash2,
@@ -31,6 +32,7 @@ interface LoopaEcosystemLandingProps {
   startupRecoveryList?: ProjectRecoveryRecord[];
   onOpenProject: (projectId: string) => Promise<boolean>;
   onCreateProjectModal: () => void;
+  onSyncProject: () => void;
   onRenameProject: (id: string, name: string) => void;
   onDuplicateProject: (id: string) => void;
   onDeleteProjects: (ids: string[]) => void;
@@ -80,6 +82,7 @@ export function LoopaEcosystemLanding({
   startupRecoveryList = [],
   onOpenProject,
   onCreateProjectModal,
+  onSyncProject,
   onRenameProject,
   onDuplicateProject,
   onDeleteProjects,
@@ -165,6 +168,13 @@ export function LoopaEcosystemLanding({
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={onSyncProject}
+            className="flex items-center gap-1.5 rounded-xl border border-border bg-surface-raised px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-accent"
+          >
+            <Link2 className="h-4 w-4" /> Sincronizar proyecto activo
+          </button>
           <button
             onClick={onCreateProjectModal}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold transition-colors"

@@ -74,9 +74,8 @@ describe("MaterialNodeViewport", () => {
 
     fireEvent.change(materialSelect, { target: { value: secondary.id } });
     expect(onSelectMaterial).toHaveBeenCalledWith(secondary.id);
-    fireEvent.change(screen.getByLabelText("Tipo de nodo para añadir"), {
-      target: { value: "math" },
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar nodo" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Math/ }));
 
     expect(onUpdateMaterial).toHaveBeenCalledWith(
       secondary.id,
@@ -118,7 +117,9 @@ describe("MaterialNodeViewport", () => {
       "true",
     );
     expect(screen.getByLabelText("Material para editar")).toBeInTheDocument();
-    expect(screen.getByLabelText("Tipo de nodo para añadir")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Agregar nodo" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Agregar nodo" }));
+    expect(screen.getByRole("dialog", { name: "Agregar nodo" })).toBeInTheDocument();
     expect(screen.getByLabelText("Acercar el editor de nodos")).toBeInTheDocument();
     expect(container.querySelector("header h2")).toBeNull();
   });

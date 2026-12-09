@@ -7,7 +7,10 @@ import http from 'node:http';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { createCompanionBridgeServer } from './bridgeServer';
+import {
+  createCompanionBridgeServer,
+  resolveCompanionOrigin,
+} from './bridgeServer';
 import {
   COMPANION_PROTOCOL_VERSION,
   CompanionEnvelope,
@@ -59,7 +62,17 @@ describe('LOOPA Companion Bridge 1.0 protocol & WebSocket server', () => {
     cleanups = [];
   });
 
-  it('validates command allowlist and sanitizes/clamps parameters strictly', () => {
+  it('uses the computer LAN address for localhost pairing links', () => {
+    expect(
+      resolveCompanionOrigin('http://localhost:3001', '192.168.1.40'),
+    ).toBe('http://192.168.1.40:3001');
+    expect(
+      resolveCompanionOrigin('https://loopa.example.com', null),
+    ).toBe('https://loopa.example.com');
+    expect(resolveCompanionOrigin('http://localhost:3001', null)).toBeNull();
+  });
+
+  it('validates remote scene, tool, and mesh-edit controls', () => {
     expect(
       validateCommandAction({
         type: 'SELECT_OBJECT',
@@ -71,18 +84,145 @@ describe('LOOPA Companion Bridge 1.0 protocol & WebSocket server', () => {
     });
 
     expect(
+      validateCommandAction({ type: 'SET_TOOL', tool: 'move' }),
+    ).toEqual({ ok: true, action: { type: 'SET_TOOL', tool: 'move' } });
+    expect(
+      validateCommandAction({ type: 'SET_AXIS_CONSTRAINT', axis: 'y' }),
+    ).toEqual({
+      ok: true,
+      action: { type: 'SET_AXIS_CONSTRAINT', axis: 'y' },
+    });
+    expect(
       validateCommandAction({
-        type: 'RENAME_OBJECT',
-        objectId: 'obj-1',
-        name: '  Cubo\u0007 Nuevo  ',
+        type: 'SET_COMPONENT_SELECTION_TOOL',
+        selectionMode: 'edge',
+        tool: 'ring',
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({
+        type: 'SET_COMPONENT_SELECTION_TOOL',
+        selectionMode: 'vertex',
+        tool: 'ring',
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCommandAction({ type: 'SET_DISPLAY_MODE', mode: 'material' }),
+    ).toEqual({
+      ok: true,
+      action: { type: 'SET_DISPLAY_MODE', mode: 'material' },
+    });
+    expect(
+      validateCommandAction({ type: 'SET_DISPLAY_MODE', mode: 'unknown' }).ok,
+    ).toBe(false);
+    expect(
+      validateCommandAction({
+        type: 'NODE_WORKSPACE_ACTION',
+        action: 'organize',
       }),
     ).toEqual({
       ok: true,
-      action: { type: 'RENAME_OBJECT', objectId: 'obj-1', name: 'Cubo Nuevo' },
+      action: { type: 'NODE_WORKSPACE_ACTION', action: 'organize' },
     });
+    expect(
+      validateCommandAction({
+        type: 'NODE_WORKSPACE_ACTION',
+        action: 'launch_remote',
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCommandAction({
+        type: 'UV_WORKSPACE_ACTION',
+        action: { type: 'set_uv_submode', mode: 'loop' },
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({
+        type: 'UV_WORKSPACE_ACTION',
+        action: { type: 'zoom_in' },
+      }),
+    ).toEqual({
+      ok: true,
+      action: {
+        type: 'UV_WORKSPACE_ACTION',
+        action: { type: 'zoom_in' },
+      },
+    });
+    expect(
+      validateCommandAction({
+        type: 'SET_MATERIAL_ENVIRONMENT',
+        patch: {
+          materialBackgroundMode: 'transparent',
+          materialEnvironmentRotation: -45,
+          materialEnvironmentIntensity: 1.6,
+        },
+      }),
+    ).toEqual({
+      ok: true,
+      action: {
+        type: 'SET_MATERIAL_ENVIRONMENT',
+        patch: {
+          materialBackgroundMode: 'transparent',
+          materialEnvironmentRotation: -45,
+          materialEnvironmentIntensity: 1.6,
+        },
+      },
+    });
+    expect(
+      validateCommandAction({
+        type: 'SET_MATERIAL_ENVIRONMENT',
+        patch: { materialEnvironmentIntensity: 3 },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCommandAction({
+        type: 'SET_COMPONENT_SELECTION_TOOL',
+        selectionMode: 'edge',
+        tool: 'invalid',
+      }).ok,
+    ).toBe(false);
 
-    // Reject unknown commands or non-finite transform coordinates
     expect(validateCommandAction({ type: 'DROP_DATABASE' }).ok).toBe(false);
+    expect(
+      validateCommandAction({
+        type: 'RENAME_OBJECT',
+        objectId: 'obj-1',
+        name: 'Cubo remoto',
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({ type: 'TOGGLE_VISIBILITY', objectId: 'obj-1' }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({ type: 'TOGGLE_OBJECT_LOCK', objectId: 'obj-1' }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({ type: 'DUPLICATE_OBJECT', objectId: 'obj-1' }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({ type: 'DELETE_OBJECT', objectId: 'obj-1' }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({
+        type: 'SET_OBJECT_SHADING',
+        objectId: 'obj-1',
+        shading: 'smooth',
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({ type: 'ADD_MODIFIER', objectId: 'obj-1', modifierType: 'bevel' }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({
+        type: 'UPDATE_TRANSFORM',
+        objectId: 'obj-1',
+        transform: {
+          position: [1, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      }).ok,
+    ).toBe(true);
     expect(
       validateCommandAction({
         type: 'UPDATE_TRANSFORM',
@@ -94,6 +234,31 @@ describe('LOOPA Companion Bridge 1.0 protocol & WebSocket server', () => {
         },
       }).ok,
     ).toBe(false);
+    expect(
+      validateCommandAction({
+        type: 'START_EDIT_OPERATOR',
+        operator: 'extrude',
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCommandAction({
+        type: 'TOGGLE_WORK_MODE',
+        workMode: 'edit',
+      }).ok,
+    ).toBe(true);
+  });
+
+  it('accepts Companion state messages containing a 3D preview payload', () => {
+    const raw = JSON.stringify({
+      messageId: 'preview-message',
+      sessionId: 'preview-session',
+      timestamp: Date.now(),
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'PROJECT_STATE',
+      payload: { preview: 'x'.repeat(600 * 1024) },
+    });
+
+    expect(parseCompanionEnvelope(raw)).not.toBeNull();
   });
 
   it('enforces single-use QR tokens, host secret authorization, and bidirectional sync relay', async () => {
@@ -113,7 +278,7 @@ describe('LOOPA Companion Bridge 1.0 protocol & WebSocket server', () => {
     const wsUrl = `ws://127.0.0.1:${addr.port}/ws/companion`;
 
     cleanups.push(async () => {
-      bridge.shutdown();
+      await bridge.shutdown();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     });
 

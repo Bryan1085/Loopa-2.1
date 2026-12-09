@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, PanelTop, PanelTopClose, Plus, Trash2, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, PanelTop, PanelTopClose, Plus, Search, Trash2, X } from "lucide-react";
 import {
   areMaterialSocketTypesCompatible,
   connectMaterialNodeSockets,
@@ -39,6 +40,7 @@ interface MaterialNodeEditorProps {
 const editableNodeTypes: MaterialNodeType[] = [
   "principled_bsdf",
   "emission",
+  "bloom",
   "material_output",
   "image_texture",
   "noise_texture",
@@ -96,6 +98,12 @@ function createNode(
                   : "#ffffff",
               strength: 1,
             }
+          : type === "bloom"
+            ? {
+                strength: 1,
+                radius: 0.4,
+                threshold: 1,
+              }
           : type === "image_texture"
             ? { dataUrl: "", textureName: "" }
             : type === "noise_texture"
@@ -199,6 +207,8 @@ function getNodeDescription(type: MaterialNodeType): string {
       return "Shader PBR principal con color, rugosidad y normales.";
     case "emission":
       return "Emite luz y color propio sin depender de iluminación externa.";
+    case "bloom":
+      return "Añade resplandor atmosférico a las zonas luminosas del material.";
     case "material_output":
       return "Salida final de superficie para el material 3D.";
     case "image_texture":
@@ -634,6 +644,8 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
 }) => {
   const evaluation = useMemo(() => evaluateMaterialNodeGraph(graph, material), [graph, material]);
   const [fileError, setFileError] = useState("");
+  const [nodePickerOpen, setNodePickerOpen] = useState(false);
+  const [nodeSearch, setNodeSearch] = useState("");
   const [dragPositions, setDragPositions] = useState<Record<
     string,
     { x: number; y: number }
@@ -663,7 +675,6 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
     socketType: MaterialSocketType;
     canvasPos: Point2D;
   } | null>(null);
-  const [spawnSearchQuery, setSpawnSearchQuery] = useState("");
   const headerPressRef = useRef<{
     pointerId: number;
     startX: number;
@@ -724,7 +735,7 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
 
     onChange(nextGraph);
     setSpawnPopup(null);
-    setSpawnSearchQuery("");
+    setNodeSearch("");
   };
   const [connectionDrag, setConnectionDrag] = useState<{
     fromNodeId: string;
@@ -1969,19 +1980,59 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
       element instanceof HTMLElement ? element.closest<HTMLElement>(targetSelector) : null;
     const eventTarget =
       event.target instanceof HTMLElement ? event.target.closest<HTMLElement>(targetSelector) : null;
-    const target = pointerTarget ?? eventTarget;
-    if (target?.dataset.nodeId && target.dataset.socketId) {
+    let targetNodeId = pointerTarget?.dataset.nodeId ?? eventTarget?.dataset.nodeId;
+    let targetSocketId = pointerTarget?.dataset.socketId ?? eventTarget?.dataset.socketId;
+    if (!targetNodeId || !targetSocketId) {
+      const sourceNode = latestGraphRef.current.nodes.find(
+        (node) => node.id === connection.fromNodeId,
+      );
+      const sourceSocket = sourceNode
+        ? (connection.direction === "output"
+            ? getNodeDefinition(sourceNode.type).outputs
+            : getNodeDefinition(sourceNode.type).inputs
+          ).find((socket) => socket.id === connection.fromSocket)
+        : undefined;
+      const pointer = clientToCanvas(event.clientX, event.clientY);
+      let nearestDistance = 24 / zoomRef.current;
+      for (const candidateNode of latestGraphRef.current.nodes) {
+        if (candidateNode.id === connection.fromNodeId || !sourceSocket) continue;
+        const definition = getNodeDefinition(candidateNode.type);
+        const candidates =
+          connection.direction === "output" ? definition.inputs : definition.outputs;
+        for (const candidateSocket of candidates) {
+          if (!areMaterialSocketTypesCompatible(sourceSocket.type, candidateSocket.type)) {
+            continue;
+          }
+          const position =
+            socketPositionsRef.current[
+              getSocketKey(
+                candidateNode.id,
+                candidateSocket.id,
+                connection.direction === "output" ? "input" : "output",
+              )
+            ];
+          if (!position) continue;
+          const distance = Math.hypot(pointer.x - position.x, pointer.y - position.y);
+          if (distance <= nearestDistance) {
+            nearestDistance = distance;
+            targetNodeId = candidateNode.id;
+            targetSocketId = candidateSocket.id;
+          }
+        }
+      }
+    }
+    if (targetNodeId && targetSocketId) {
       if (connection.direction === "output") {
         connectToSocket(
           connection.fromNodeId,
           connection.fromSocket,
-          target.dataset.nodeId,
-          target.dataset.socketId,
+          targetNodeId,
+          targetSocketId,
         );
       } else {
         connectToSocket(
-          target.dataset.nodeId,
-          target.dataset.socketId,
+          targetNodeId,
+          targetSocketId,
           connection.fromNodeId,
           connection.fromSocket,
         );
@@ -2134,6 +2185,20 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
   };
 
   const addNodeSelect = (
+    isCanvas ? (
+      <button
+        type="button"
+        aria-label="Agregar nodo"
+        onClick={() => {
+          setNodeSearch("");
+          setNodePickerOpen(true);
+        }}
+        className="flex h-9 shrink-0 items-center gap-2 rounded border border-[#2f3440] bg-[#181b22] px-3 text-[11px] font-semibold text-[#cbd5e1] hover:border-[#5ecd6e] hover:text-white"
+      >
+        <Plus aria-hidden="true" className="h-4 w-4 text-[#5ecd6e]" />
+        Agregar nodo
+      </button>
+    ) : (
     <label className="flex min-w-0 flex-1 items-center gap-1.5">
       <span className="sr-only">Añadir nodo</span>
       <select
@@ -2174,6 +2239,7 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
       </select>
       <Plus aria-hidden="true" className="h-4 w-4 shrink-0 text-[#5ecd6e]" />
     </label>
+    )
   );
 
   const canvasViewportContent = (
@@ -2353,6 +2419,10 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
               <section
                 key={node.id}
                 aria-label={displayTitle}
+                onPointerDown={(event) => startNodeDrag(event, node)}
+                onPointerMove={moveNodeDrag}
+                onPointerUp={finishNodeDrag}
+                onPointerCancel={finishNodeDrag}
                 onClick={(event) => selectNode(event, node.id)}
                 data-testid="material-node-card"
                 data-node-card="true"
@@ -2372,10 +2442,6 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
                 }}
               >
                 <header
-                  onPointerDown={(event) => startNodeDrag(event, node)}
-                  onPointerMove={moveNodeDrag}
-                  onPointerUp={finishNodeDrag}
-                  onPointerCancel={finishNodeDrag}
                   onClick={(event) => {
                     event.stopPropagation();
                     if (!isCanvas && !isRenaming) {
@@ -2389,7 +2455,7 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
                     isCollapsed && definition.inputs.length === 0 && definition.outputs.length === 0
                       ? ""
                       : "border-b border-[#2f3440] pb-1.5"
-                  } ${isCanvas ? "cursor-grab touch-none active:cursor-grabbing" : "cursor-pointer"}`}
+                  } ${isCanvas ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`}
                 >
                   <div className="flex items-center gap-1 min-w-0 flex-1">
                     <button
@@ -2538,11 +2604,11 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
                         data-socket-key={getSocketKey(node.id, input.id, "input")}
                         aria-label={`Socket de entrada ${displayTitle}: ${input.label}`}
                         title={`${input.label} · ${input.type} (arrastra a una salida)`}
-                        className="flex h-5 w-4 shrink-0 items-center justify-center touch-none"
+                        className="relative -ml-2 flex h-8 w-8 shrink-0 items-center justify-center touch-none"
                         onPointerDown={(event) => startConnectionDrag(event, node, input.id, "input")}
                       >
                         <span
-                          className="h-2.5 w-2.5 rounded-full border border-[#111318]"
+                          className="h-3 w-3 rounded-full border border-[#111318]"
                           style={{ backgroundColor: getSocketColor(input.type) }}
                         />
                       </button>
@@ -2682,6 +2748,37 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
                     </div>
                   );
                 })()}
+
+                {!isCollapsed && node.type === "bloom" && (
+                  <div className="space-y-1.5">
+                    {(["strength", "radius", "threshold"] as const).map((key) => {
+                      const spec = getNodeNumericParamSpec("bloom", key);
+                      const label =
+                        key === "strength"
+                          ? "Intensidad del halo"
+                          : key === "radius"
+                            ? "Radio del halo"
+                            : "Umbral de brillo";
+                      return (
+                        <NodeNumericBar
+                          key={key}
+                          label={label}
+                          ariaLabel={`${label} Bloom`}
+                          value={Number(node.values[key] ?? (key === "radius" ? 0.4 : key === "threshold" ? 1 : 1))}
+                          min={spec.min}
+                          max={spec.max}
+                          step={spec.step}
+                          decimals={spec.decimals}
+                          clampMin={spec.clampMin}
+                          clampMax={spec.clampMax}
+                          connected={isSocketConnected(key)}
+                          onBeginEdit={onBeginEdit}
+                          onChange={(value) => updateNode(node.id, { [key]: value })}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
 
                 {!isCollapsed && node.type === "math" && (
                   <div className="space-y-1.5">
@@ -3418,7 +3515,7 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
                           data-socket-key={getSocketKey(node.id, output.id, "output")}
                           aria-label={`Socket de salida ${displayTitle}: ${output.label}`}
                           title={`${output.label} · ${output.type} (arrastra a una entrada)`}
-                          className="flex h-5 w-4 shrink-0 items-center justify-center touch-none"
+                          className="relative -mr-2 flex h-8 w-8 shrink-0 items-center justify-center touch-none"
                           onPointerDown={(event) => startConnectionDrag(event, node, output.id, "output")}
                         >
                           <span
@@ -3433,87 +3530,164 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
               </section>
           );
         })}
-        {spawnPopup && (
-          <div
-            data-testid="material-node-spawn-popup"
-            className="absolute z-30 w-72 rounded-lg border border-[#343a46] bg-[#181b22] p-3 shadow-2xl"
-            style={{
-              left: Math.min(canvasSize.width - 300, Math.max(20, spawnPopup.canvasPos.x)),
-              top: Math.min(canvasSize.height - 300, Math.max(20, spawnPopup.canvasPos.y)),
-            }}
-            onPointerDown={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-[#2f3440]">
-              <span className="text-[11px] font-bold text-[#d7dbe3]">
-                Añadir nodo compatible ({spawnPopup.direction === "output" ? "Entrada" : "Salida"}: {spawnPopup.socketType})
-              </span>
-              <button
-                type="button"
-                aria-label="Cerrar menú de nodos"
-                onClick={() => {
-                  setSpawnPopup(null);
-                  setSpawnSearchQuery("");
-                }}
-                className="rounded p-1 text-[#8e95a2] hover:bg-[#292e38] hover:text-[#d7dbe3]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="py-2">
-              <input
-                type="text"
-                placeholder="Buscar nodo…"
-                aria-label="Buscar nodo compatible"
-                value={spawnSearchQuery}
-                onChange={(event) => setSpawnSearchQuery(event.target.value)}
-                className="h-7 w-full rounded border border-[#343a46] bg-[#121418] px-2 text-[10px] text-[#cbd5e1] outline-none focus:border-[#5ecd6e]"
-                autoFocus
-              />
-            </div>
-            <div className="max-h-56 space-y-1 overflow-y-auto">
-              {editableNodeTypes
-                .map(getNodeDefinition)
-                .filter((def) => {
-                  const isCompatible =
-                    spawnPopup.direction === "output"
-                      ? def.inputs.some((inp) => areMaterialSocketTypesCompatible(spawnPopup.socketType, inp.type))
-                      : def.outputs.some((outp) => areMaterialSocketTypesCompatible(outp.type, spawnPopup.socketType));
-                  if (!isCompatible) return false;
-                  if (spawnSearchQuery.trim()) {
-                    const q = spawnSearchQuery.toLowerCase();
-                    return (
-                      def.label.toLowerCase().includes(q) ||
-                      def.category.toLowerCase().includes(q) ||
-                      getNodeDescription(def.id).toLowerCase().includes(q)
-                    );
-                  }
-                  return true;
-                })
-                .map((def) => (
-                  <button
-                    key={def.id}
-                    type="button"
-                    onClick={() => spawnAndConnectNode(def.id)}
-                    className="flex w-full flex-col gap-0.5 rounded p-1.5 text-left hover:bg-[#252a35]"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold text-[#cbd5e1]">{def.label}</span>
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[8px] uppercase font-semibold text-[#111318]"
-                        style={{ backgroundColor: getNodeCategoryColor(def.category) }}
-                      >
-                        {def.category}
-                      </span>
-                    </div>
-                    <span className="text-[9px] text-[#8e95a2]">{getNodeDescription(def.id)}</span>
-                  </button>
-                ))}
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );
+
+  const nodePickerDialog =
+    isCanvas && (nodePickerOpen || spawnPopup) && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-[120] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+            onClick={() => {
+              setNodePickerOpen(false);
+              setSpawnPopup(null);
+              setNodeSearch("");
+            }}
+          >
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-label={spawnPopup ? "Agregar nodo compatible" : "Agregar nodo"}
+              data-testid={spawnPopup ? "material-node-spawn-popup" : "material-node-picker"}
+              className="flex max-h-[min(80vh,760px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#3b4352] bg-[#171a21] shadow-2xl"
+              onClick={(event) => event.stopPropagation()}
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              <header className="flex items-center justify-between border-b border-[#303642] px-5 py-4">
+                <div>
+                  <h2 className="text-base font-bold text-white">
+                    {spawnPopup
+                      ? `Agregar nodo compatible · ${spawnPopup.socketType}`
+                      : "Agregar nodo"}
+                  </h2>
+                  <p className="mt-1 text-xs text-[#8e95a2]">
+                    Busca por nombre o categoría y selecciona un nodo para añadirlo al grafo.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Cerrar menú de nodos"
+                  onClick={() => {
+                    setNodePickerOpen(false);
+                    setSpawnPopup(null);
+                    setNodeSearch("");
+                  }}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#9aa3b2] hover:bg-[#292e38] hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </header>
+              <label className="mx-5 my-4 flex h-11 shrink-0 items-center gap-2 rounded-lg border border-[#343a46] bg-[#101217] px-3 focus-within:border-[#5ecd6e]">
+                <Search aria-hidden="true" className="h-4 w-4 text-[#8e95a2]" />
+                <input
+                  type="text"
+                  placeholder="Buscar nodos…"
+                  aria-label={spawnPopup ? "Buscar nodo compatible" : "Buscar nodos"}
+                  value={nodeSearch}
+                  onChange={(event) => setNodeSearch(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      setNodePickerOpen(false);
+                      setSpawnPopup(null);
+                      setNodeSearch("");
+                    }
+                  }}
+                  className="h-full min-w-0 flex-1 bg-transparent text-sm text-[#e5e7eb] outline-none placeholder:text-[#687080]"
+                  autoFocus
+                />
+              </label>
+              <div className="loopa-scroll min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {editableNodeTypes
+                    .map(getNodeDefinition)
+                    .filter((definition) => {
+                      if (spawnPopup) {
+                        const compatible =
+                          spawnPopup.direction === "output"
+                            ? definition.inputs.some((input) =>
+                                areMaterialSocketTypesCompatible(
+                                  spawnPopup.socketType,
+                                  input.type,
+                                ),
+                              )
+                            : definition.outputs.some((output) =>
+                                areMaterialSocketTypesCompatible(
+                                  output.type,
+                                  spawnPopup.socketType,
+                                ),
+                              );
+                        if (!compatible) return false;
+                      }
+                      const query = nodeSearch.trim().toLowerCase();
+                      return (
+                        !query ||
+                        definition.label.toLowerCase().includes(query) ||
+                        definition.category.toLowerCase().includes(query) ||
+                        getNodeDescription(definition.id).toLowerCase().includes(query)
+                      );
+                    })
+                    .map((definition) => (
+                      <button
+                        key={definition.id}
+                        type="button"
+                        onClick={() => {
+                          if (spawnPopup) {
+                            spawnAndConnectNode(definition.id);
+                          } else {
+                            addNode(definition.id);
+                            setNodePickerOpen(false);
+                          }
+                        }}
+                        className="flex min-h-[86px] flex-col justify-center gap-2 rounded-xl border border-[#303642] bg-[#1c2028] px-4 py-3 text-left hover:border-[#5ecd6e]/70 hover:bg-[#222832]"
+                      >
+                        <span className="flex items-center justify-between gap-3">
+                          <span className="text-sm font-semibold text-[#e5e7eb]">
+                            {definition.label}
+                          </span>
+                          <span
+                            className="rounded px-2 py-1 text-[9px] font-bold uppercase text-[#111318]"
+                            style={{
+                              backgroundColor: getNodeCategoryColor(definition.category),
+                            }}
+                          >
+                            {definition.category}
+                          </span>
+                        </span>
+                        <span className="text-xs leading-relaxed text-[#9aa3b2]">
+                          {getNodeDescription(definition.id)}
+                        </span>
+                      </button>
+                    ))}
+                </div>
+                {editableNodeTypes.filter((type) => {
+                  const definition = getNodeDefinition(type);
+                  const query = nodeSearch.trim().toLowerCase();
+                  return (
+                    (!query ||
+                      definition.label.toLowerCase().includes(query) ||
+                      definition.category.toLowerCase().includes(query) ||
+                      getNodeDescription(definition.id).toLowerCase().includes(query)) &&
+                    (!spawnPopup ||
+                      (spawnPopup.direction === "output"
+                        ? definition.inputs.some((input) =>
+                            areMaterialSocketTypesCompatible(spawnPopup.socketType, input.type),
+                          )
+                        : definition.outputs.some((output) =>
+                            areMaterialSocketTypesCompatible(output.type, spawnPopup.socketType),
+                          )))
+                  );
+                }).length === 0 && (
+                  <p className="py-10 text-center text-sm text-[#8e95a2]">
+                    No se encontraron nodos compatibles.
+                  </p>
+                )}
+              </div>
+            </section>
+          </div>,
+          document.body,
+        )
+      : null;
 
   if (!isCanvas) {
     return (
@@ -3774,6 +3948,7 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({
       )}
 
       {canvasViewportContent}
+      {nodePickerDialog}
     </div>
   );
 };

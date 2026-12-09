@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createMaterialAsset } from "../core/project/hierarchy";
 import { createDefaultMaterialNodeGraph } from "../core/materials/nodeGraph";
@@ -17,6 +17,15 @@ if (!window.PointerEvent) {
   Object.defineProperty(window, "PointerEvent", {
     value: PointerEventForTests,
   });
+}
+
+function addCanvasNode(nodeLabel: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Agregar nodo" }));
+  const dialog = screen.getByRole("dialog", { name: "Agregar nodo" });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "Buscar nodos" }), {
+    target: { value: nodeLabel },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: new RegExp(nodeLabel) }));
 }
 
 describe("MaterialNodeEditor", () => {
@@ -45,6 +54,32 @@ describe("MaterialNodeEditor", () => {
     expect(onChange.mock.calls[0][0].nodes).toEqual(
       expect.arrayContaining([expect.objectContaining({ type: "math" })]),
     );
+  });
+
+  it("shows a centered node picker outside the zoomable canvas", () => {
+    const material = createMaterialAsset({ id: "centered-picker-material" });
+    const graph = createDefaultMaterialNodeGraph(material);
+    render(
+      <MaterialNodeEditor
+        material={material}
+        graph={graph}
+        variant="canvas"
+        onChange={vi.fn()}
+        onBeginEdit={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Agregar nodo" }));
+    const dialog = screen.getByRole("dialog", { name: "Agregar nodo" });
+    expect(dialog.parentElement).toHaveClass(
+      "fixed",
+      "inset-0",
+      "flex",
+      "items-center",
+      "justify-center",
+    );
+    expect(dialog.parentElement?.parentElement).toBe(document.body);
+    expect(dialog).toHaveClass("max-w-3xl");
   });
 
   it("renders graph links and supports moving, connecting, duplicating, and deleting canvas nodes", () => {
@@ -78,21 +113,18 @@ describe("MaterialNodeEditor", () => {
       .getByRole("heading", { name: "Principled BSDF" })
       .closest('[data-testid="material-node-card"]');
     expect(principledCard).not.toBeNull();
-    const nodeHeader = screen.getByRole("heading", {
-      name: "Principled BSDF",
-    }).parentElement!;
-    fireEvent.pointerDown(nodeHeader, {
+    fireEvent.pointerDown(principledCard!, {
       pointerId: 1,
       button: 0,
       clientX: 10,
       clientY: 10,
     });
-    fireEvent.pointerMove(nodeHeader, {
+    fireEvent.pointerMove(principledCard!, {
       pointerId: 1,
       clientX: 50,
       clientY: 70,
     });
-    fireEvent.pointerUp(nodeHeader, {
+    fireEvent.pointerUp(principledCard!, {
       pointerId: 1,
       button: 0,
       clientX: 50,
@@ -940,9 +972,8 @@ describe("MaterialNodeEditor", () => {
     };
 
     render(<Harness />);
-    const addSelect = screen.getByLabelText("Tipo de nodo para añadir");
-    fireEvent.change(addSelect, { target: { value: "noise_texture" } });
-    fireEvent.change(addSelect, { target: { value: "voronoi_texture" } });
+    addCanvasNode("Noise Texture");
+    addCanvasNode("Voronoi Texture");
 
     expect(screen.getByRole("heading", { name: "Noise Texture" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Voronoi Texture" })).toBeInTheDocument();
@@ -1168,18 +1199,16 @@ describe("MaterialNodeEditor", () => {
     };
 
     render(<Harness />);
-    const addSelect = screen.getByLabelText("Tipo de nodo para añadir");
-
     for (const type of [
-      "emission",
-      "math",
-      "normal_map",
-      "bump",
-      "mapping",
-      "value_integer",
-      "mix_float",
-    ] as const) {
-      fireEvent.change(addSelect, { target: { value: type } });
+      "Emission",
+      "Math",
+      "Normal Map",
+      "Bump",
+      "Mapping",
+      "Integer",
+      "Mix Float",
+    ]) {
+      addCanvasNode(type);
     }
 
     fireEvent.change(screen.getByLabelText("Deslizador Fuerza Emission"), {
@@ -1399,9 +1428,7 @@ describe("MaterialNodeEditor", () => {
     };
 
     render(<Harness />);
-    fireEvent.change(screen.getByLabelText("Tipo de nodo para añadir"), {
-      target: { value: "emission" },
-    });
+    addCanvasNode("Emission");
 
     expect(screen.getByRole("heading", { name: "Emission" })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Color Emission"), {

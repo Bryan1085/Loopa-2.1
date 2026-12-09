@@ -68,6 +68,24 @@ describe("UVWorkspace & LOOPA UVs improvements", () => {
     expect(screen.getByText("Ningún objeto de malla seleccionado")).toBeInTheDocument();
   });
 
+  it("hides and restores the synchronized 3D viewport from the splitter eye control", () => {
+    render(
+      <UVWorkspace
+        toolbarVisible={true}
+        workMode="edit"
+        objectId="obj-cube"
+        mesh={createCubeMesh()}
+      />,
+    );
+
+    expect(screen.getByTestId("mock-uv-sync-3d")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Ocultar visor 3D" }));
+    expect(screen.queryByTestId("mock-uv-sync-3d")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mostrar visor 3D" }));
+    expect(screen.getByTestId("mock-uv-sync-3d")).toBeInTheDocument();
+  });
+
   it("opens in Edit Mode automatically via store.enterAppWorkMode('uvs') without changing Modeler or Sculpt defaults", () => {
     const { result } = renderHook(() => useModelerStore());
 

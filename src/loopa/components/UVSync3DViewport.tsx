@@ -14,6 +14,10 @@ import React, {
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { Box } from 'lucide-react';
 import { EditableMesh } from '../core/mesh/EditableMesh';
 import {
@@ -57,6 +61,10 @@ interface UVSync3DViewportProps {
   uvSelection: UVSelectionState;
   islands: UVIsland[];
   multiSelectActive?: boolean;
+  backgroundMode: 'default' | 'color' | 'transparent';
+  backgroundColor: string;
+  environmentRotation: number;
+  environmentIntensity: number;
   onPick3DComponent: (
     mode: EditSelectionMode,
     id: string,
@@ -170,11 +178,17 @@ export const UVSync3DViewport = forwardRef<
   uvSelection,
   islands,
   multiSelectActive = false,
+  backgroundMode,
+  backgroundColor,
+  environmentRotation,
+  environmentIntensity,
   onPick3DComponent,
 }, ref) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneObjectsRef = useRef<{
     renderer: THREE.WebGLRenderer;
+    composer: EffectComposer;
+    bloomPass: UnrealBloomPass;
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
@@ -269,6 +283,7 @@ export const UVSync3DViewport = forwardRef<
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftGl,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     renderer.setSize(width, height);
@@ -277,7 +292,7 @@ export const UVSync3DViewport = forwardRef<
     );
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.12;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -285,10 +300,21 @@ export const UVSync3DViewport = forwardRef<
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x14161b);
+    const initialBackground =
+      backgroundMode === 'color' ? backgroundColor : '#15181e';
+    scene.background =
+      backgroundMode === 'transparent' ? null : new THREE.Color(initialBackground);
+    renderer.setClearColor(
+      backgroundMode === 'transparent' ? 0x000000 : initialBackground,
+      backgroundMode === 'transparent' ? 0 : 1,
+    );
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = THREE.MathUtils.clamp(environmentIntensity, 0, 2.5);
+    scene.environmentRotation.z = THREE.MathUtils.degToRad(
+      THREE.MathUtils.clamp(environmentRotation, -180, 180),
+    );
     pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(44, width / height, 0.05, 400);
@@ -296,14 +322,29 @@ export const UVSync3DViewport = forwardRef<
     camera.position.set(3.2, -3.5, 2.5);
     camera.lookAt(0, 0, 0);
 
-    const hemi = new THREE.HemisphereLight(0xb2c7e3, 0x262930, 0.85);
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e222b, 0.92);
     scene.add(hemi);
-    const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.4);
+    const keyLight = new THREE.DirectionalLight(0xfff6ea, 1.85);
     keyLight.position.set(6, -7, 10);
     scene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(0xc2d4ff, 0.55);
+    const rimLight = new THREE.DirectionalLight(0xc7dcff, 0.9);
     rimLight.position.set(-7, 6, 5);
     scene.add(rimLight);
+
+    const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(
+      isSoftGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+    );
+    composer.setSize(width, height);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0,
+      0.4,
+      0.85,
+    );
+    composer.addPass(bloomPass);
+    composer.addPass(new OutputPass());
 
     const grid = new THREE.GridHelper(16, 16, 0x383d48, 0x242730);
     grid.rotation.x = Math.PI / 2;
@@ -468,6 +509,8 @@ export const UVSync3DViewport = forwardRef<
 
     const ctx = {
       renderer,
+      composer,
+      bloomPass,
       scene,
       camera,
       controls,
@@ -658,6 +701,7 @@ export const UVSync3DViewport = forwardRef<
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      composer.setSize(w, h);
       ctx.renderDirty = true;
     });
     resizeObserver.observe(container);
@@ -673,7 +717,8 @@ export const UVSync3DViewport = forwardRef<
       }
       if (ctx.renderDirty) {
         ctx.renderDirty = false;
-        renderer.render(scene, camera);
+        if (bloomPass.strength > 0) composer.render();
+        else renderer.render(scene, camera);
       }
       if (isSoftGl) {
         timerId = window.setTimeout(tick, 45);
@@ -693,6 +738,7 @@ export const UVSync3DViewport = forwardRef<
       dom.removeEventListener('pointerup', onPointerUp);
       dom.removeEventListener('pointercancel', onPointerCancel);
       controls.dispose();
+      composer.dispose();
       solidMesh.geometry.dispose();
       checkerMaterial.dispose();
       fallbackMaterial.dispose();
@@ -725,6 +771,33 @@ export const UVSync3DViewport = forwardRef<
       sceneObjectsRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const ctx = sceneObjectsRef.current;
+    if (!ctx) return;
+    const resolvedBackground =
+      backgroundMode === 'color' ? backgroundColor : '#15181e';
+    ctx.scene.background =
+      backgroundMode === 'transparent' ? null : new THREE.Color(resolvedBackground);
+    ctx.renderer.setClearColor(
+      backgroundMode === 'transparent' ? 0x000000 : resolvedBackground,
+      backgroundMode === 'transparent' ? 0 : 1,
+    );
+    ctx.scene.environmentIntensity = THREE.MathUtils.clamp(
+      environmentIntensity,
+      0,
+      2.5,
+    );
+    ctx.scene.environmentRotation.z = THREE.MathUtils.degToRad(
+      THREE.MathUtils.clamp(environmentRotation, -180, 180),
+    );
+    ctx.renderDirty = true;
+  }, [
+    backgroundColor,
+    backgroundMode,
+    environmentIntensity,
+    environmentRotation,
+  ]);
 
   // Sync mesh geometry, seams, multi-material groups, PBR maps, and checker preview
   useEffect(() => {
@@ -808,6 +881,9 @@ export const UVSync3DViewport = forwardRef<
     if (materialAsset && !materialById.has(materialAsset.id)) {
       materialById.set(materialAsset.id, materialAsset);
     }
+    ctx.bloomPass.strength = 0;
+    ctx.bloomPass.radius = 0.4;
+    ctx.bloomPass.threshold = 0.85;
 
     const syncTextureChannel = (
       matAsset: MaterialAsset,
@@ -915,6 +991,12 @@ export const UVSync3DViewport = forwardRef<
             emissionColor: matAsset.emissiveColor ?? '#000000',
             emissionIntensity: matAsset.emissiveIntensity ?? 0,
           };
+      const bloomStrength = surface.bloomStrength ?? 0;
+      if (bloomStrength > ctx.bloomPass.strength) {
+        ctx.bloomPass.strength = bloomStrength;
+        ctx.bloomPass.radius = surface.bloomRadius ?? 0.4;
+        ctx.bloomPass.threshold = surface.bloomThreshold ?? 0.85;
+      }
 
       const textureDataUrl = surface.baseColorTextureUrl;
       const opacity = Math.max(0.02, Math.min(1, surface.opacity ?? 1));

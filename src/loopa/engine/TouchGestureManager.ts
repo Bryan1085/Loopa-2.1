@@ -57,7 +57,7 @@ export const TOUCH_MODIFIER_REGISTRY: TouchModifierDescriptor[] = [
     badgeText: 'ALT',
     implemented: true,
     description:
-      'ALT + toque en el visor: alternar entre Modo Objeto y Modo Edición. Combinaciones: Ctrl+Alt (Operaciones especiales), Alt+A (Deseleccionar), Alt+O (Solo conectados).',
+      'ALT + toque: seleccionar elementos conectados en Modo Edición; en otros modos, alternar a Modo Objeto/Edición. Alt+A deselecciona.',
   },
 ];
 
@@ -86,7 +86,11 @@ export interface TouchGestureCallbacks {
     modifiers: TouchModifierState,
     shiftKey: boolean,
   ) => void;
-  onAltTap?: () => void;
+  onAltTap?: (
+    clientX: number,
+    clientY: number,
+    pointerType: string,
+  ) => void;
   onTwoFingerTap: () => void;
   onThreeFingerTap: () => void;
   onLongPress: (clientX: number, clientY: number, pointerType: string) => void;
@@ -559,7 +563,7 @@ export class TouchGestureManager {
     if (this.pointers.size === 1) {
       const isValidButton = e.pointerType !== 'mouse' || e.button === 0;
 
-      // ALT + tap -> mode toggle candidate (never triggers box select, long press, or shift hold)
+      // ALT + tap is reserved for connected selection or a mode toggle.
       if (effMods.alt && !effMods.ctrl && !effMods.shift) {
         this.lastTap = null;
         this.clearLongPressTimer();
@@ -1201,7 +1205,7 @@ export class TouchGestureManager {
             // ALT + tap toggles Object Mode / Edit Mode once per gesture
             this.episodeInvalidated = true;
             this.lastTap = null;
-            this.callbacks.onAltTap?.();
+            this.callbacks.onAltTap?.(e.clientX, e.clientY, e.pointerType);
           } else {
             const tapEnabled =
               e.pointerType !== 'touch' || this.config.oneFingerTapSelect;

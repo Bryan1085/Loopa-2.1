@@ -23,10 +23,7 @@ import { ProjectGallery } from './components/ProjectGallery';
 import { ProjectModal, ProjectModalMode } from './components/ProjectModal';
 import { MaterialNodeViewport } from './components/MaterialNodeViewport';
 import { MaterialWorkspaceSplit } from './components/MaterialWorkspaceSplit';
-import {
-  getDemoProceduralGraph,
-  NodeWorkspace,
-} from './components/NodeWorkspace';
+import { NodeWorkspace } from './components/NodeWorkspace';
 import { NodeWorkspaceSplit } from './components/NodeWorkspaceSplit';
 import type {
   NodeEditorCanvasHandle,
@@ -66,7 +63,6 @@ import { inspectStlBuffer, parseStlBuffer } from './core/io/stlImport';
 import { exportObjectsToGlb } from './core/io/glbExport';
 import { parseGlbBuffer } from './core/io/glbImport';
 import { evaluateObjectsForExport } from './core/modifiers/evaluateModifiers';
-import { createDefaultProceduralGraph } from './core/nodes/nodeGraphTypes';
 import {
   SidebarModuleId,
   ToolbarLayoutPreferences,
@@ -78,6 +74,7 @@ import {
 import {
   ObjectTransform,
   ObjectTransformChange,
+  ProjectData,
   ProjectSummary,
   ProjectTemplateId,
   ReferenceImageOrientation,
@@ -107,7 +104,21 @@ import {
   PROCEDURAL_PROTECTED_NOTICE,
 } from './core/project/hierarchy';
 import { useCompanionBridge } from './companion/useCompanionBridge';
+import type { CompanionRemoteToolHandlers } from './companion/useCompanionBridge';
 import { ConnectedDevicesModal } from './components/ConnectedDevicesModal';
+import { ProjectSyncModal } from './components/ProjectSyncModal';
+import {
+  acquireProjectSyncLease,
+  connectProjectSync,
+  fetchProjectSyncStatus,
+  loadProjectSyncCredentials,
+  ProjectSyncConnection,
+  ProjectSyncConnectionStatus,
+  ProjectSyncCredentials,
+  releaseProjectSyncLease,
+  saveProjectSyncCredentials,
+} from './cloud-sync/client';
+import type { ProjectSyncLease } from './cloud-sync/protocol';
 
 export default function App() {
   const store = useModelerStore();
@@ -195,6 +206,18 @@ export default function App() {
     useState<SettingsTabId | null>(null);
   const [aiAdvisorOpen, setAiAdvisorOpen] = useState(false);
   const [connectedDevicesOpen, setConnectedDevicesOpen] = useState(false);
+  const [projectSyncOpen, setProjectSyncOpen] = useState(false);
+  const [syncCredentials, setSyncCredentials] =
+    useState<ProjectSyncCredentials | null>(null);
+  const [syncLease, setSyncLease] = useState<ProjectSyncLease | null>(null);
+  const [syncStatus, setSyncStatus] =
+    useState<ProjectSyncConnectionStatus>('disconnected');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const syncConnectionRef = useRef<ProjectSyncConnection | null>(null);
+  const syncRevisionRef = useRef(0);
+  const syncSaveInFlightRef = useRef(false);
+  const syncPendingProjectRef = useRef<ProjectData | null>(null);
+  const syncSentProjectRef = useRef<ProjectData | null>(null);
   const [timelapseTarget, setTimelapseTarget] = useState<{
     id: string;
     name: string;
@@ -995,7 +1018,352 @@ export default function App() {
   } | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
 
-  const companionBridge = useCompanionBridge(store, activeAppId);
+  const companionRemoteToolHandlers = useMemo<CompanionRemoteToolHandlers>(
+    () => ({
+      uvQuickState,
+      nodeInteractionMode,
+      selectedNodeCount: nodeSelectionCount,
+      selectedMaterialId,
+      applyUvAction: (action) => {
+        const workspace = uvWorkspaceRef.current;
+        if (!workspace) return false;
+        switch (action.type) {
+          case 'set_selection_mode':
+            workspace.setSelectionMode(action.mode);
+            break;
+          case 'set_uv_submode':
+            workspace.setUvSubMode(action.mode);
+            break;
+          case 'set_transform_tool':
+            workspace.setTransformTool(action.tool);
+            break;
+          case 'toggle_multi_select':
+            workspace.toggleMultiSelect();
+            break;
+          case 'toggle_keep_connected':
+            workspace.toggleKeepConnected();
+            break;
+          case 'toggle_box_select':
+            workspace.toggleBoxSelect();
+            break;
+          case 'select_all':
+            workspace.selectAll();
+            break;
+          case 'deselect_all':
+            workspace.deselectAll();
+            break;
+          case 'invert_selection':
+            workspace.invertSelection();
+            break;
+          case 'toggle_checker':
+            workspace.toggleChecker();
+            break;
+          case 'fit_01':
+            workspace.fit01();
+            break;
+          case 'frame_all':
+            workspace.frameAll();
+            break;
+          case 'reset_view':
+            workspace.resetView();
+            break;
+          case 'zoom_in':
+            workspace.zoomIn();
+            break;
+          case 'zoom_out':
+            workspace.zoomOut();
+            break;
+          case 'reset_3d_view':
+            workspace.reset3DView();
+            break;
+          case 'weld_selected':
+            workspace.weldSelected();
+            break;
+          case 'sync_from_3d':
+            workspace.syncFrom3D();
+            break;
+          case 'sync_to_3d':
+            workspace.syncTo3D();
+            break;
+          case 'unwrap':
+            workspace.unwrap(action.projection);
+            break;
+          case 'pack':
+            workspace.pack();
+            break;
+        }
+        return true;
+      },
+      setNodeInteractionMode: (mode) => {
+        setNodeInteractionMode(mode);
+        nodeWorkspaceRef.current?.setInteractionMode(mode);
+      },
+      runNodeWorkspaceAction: (action) => {
+        const workspace = nodeWorkspaceRef.current;
+        if (!workspace) return false;
+        switch (action) {
+          case 'add':
+            workspace.openAddNodePopup();
+            break;
+          case 'organize':
+            workspace.organizeNodes();
+            break;
+          case 'center':
+            workspace.centerGraph();
+            break;
+          case 'fit':
+            workspace.fitGraph();
+            break;
+          case 'duplicate':
+            workspace.duplicateSelection();
+            break;
+          case 'delete':
+            workspace.removeSelectedNodes();
+            break;
+        }
+        return true;
+      },
+      selectMaterial: setSelectedMaterialId,
+    }),
+    [nodeInteractionMode, nodeSelectionCount, selectedMaterialId, uvQuickState],
+  );
+  const companionBridge = useCompanionBridge(
+    store,
+    activeAppId,
+    companionRemoteToolHandlers,
+  );
+
+  useEffect(() => {
+    try {
+      const credentials = loadProjectSyncCredentials(store.project.id);
+      setSyncCredentials(credentials);
+      setSyncLease(null);
+      setSyncStatus('disconnected');
+      syncRevisionRef.current = credentials?.revision ?? 0;
+      syncSaveInFlightRef.current = false;
+      syncPendingProjectRef.current = null;
+    } catch (error) {
+      setSyncCredentials(null);
+      setSyncError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudieron leer las credenciales de sincronización.',
+      );
+    }
+  }, [store.project.id]);
+
+  useEffect(() => {
+    const credentials = syncCredentials;
+    if (!credentials || credentials.localProjectId !== store.project.id) {
+      syncConnectionRef.current = null;
+      setSyncLease(null);
+      setSyncStatus('disconnected');
+      return;
+    }
+
+    const persistRevision = (revision: number) => {
+      syncRevisionRef.current = revision;
+      try {
+        saveProjectSyncCredentials({ ...credentials, revision });
+      } catch (error) {
+        setSyncError(
+          error instanceof Error
+            ? error.message
+            : 'No se pudo guardar la revisión sincronizada.',
+        );
+      }
+    };
+
+    const connection = connectProjectSync(
+      credentials,
+      (message) => {
+        if (message.type === 'authenticated') {
+          setSyncError(null);
+          setSyncLease(message.lease);
+          const knownRevision = syncRevisionRef.current;
+          persistRevision(message.snapshot.revision);
+          if (message.snapshot.revision > knownRevision) {
+            void store
+              .applySyncedProject(message.snapshot.project, credentials.localProjectId)
+              .catch((error) => {
+                const text =
+                  error instanceof Error
+                    ? error.message
+                    : 'No se pudo aplicar el proyecto remoto.';
+                setSyncError(text);
+                store.showToast(text);
+              });
+          }
+          return;
+        }
+        if (message.type === 'lease') {
+          setSyncLease(message.lease);
+          return;
+        }
+        if (message.type === 'error') {
+          syncSaveInFlightRef.current = false;
+          setSyncError(message.message);
+          return;
+        }
+        if (message.type !== 'snapshot') return;
+
+        const knownRevision = syncRevisionRef.current;
+        persistRevision(message.snapshot.revision);
+        if (message.originDeviceId === credentials.deviceId) {
+          syncSaveInFlightRef.current = false;
+          const pendingProject = syncPendingProjectRef.current;
+          syncPendingProjectRef.current = null;
+          if (pendingProject && pendingProject !== syncSentProjectRef.current) {
+            const sent = connection.sendSnapshot(message.snapshot.revision, pendingProject);
+            if (sent) {
+              syncSaveInFlightRef.current = true;
+              syncSentProjectRef.current = pendingProject;
+            } else {
+              syncPendingProjectRef.current = pendingProject;
+            }
+          }
+          return;
+        }
+
+        syncSaveInFlightRef.current = false;
+        syncPendingProjectRef.current = null;
+        if (message.snapshot.revision <= knownRevision) return;
+        void store
+          .applySyncedProject(message.snapshot.project, credentials.localProjectId)
+          .catch((error) => {
+            const text =
+              error instanceof Error
+                ? error.message
+                : 'No se pudo aplicar el proyecto remoto.';
+            setSyncError(text);
+            store.showToast(text);
+          });
+      },
+      setSyncStatus,
+      setSyncError,
+    );
+    syncConnectionRef.current = connection;
+    return () => {
+      connection.close();
+      if (syncConnectionRef.current === connection) {
+        syncConnectionRef.current = null;
+      }
+      syncSaveInFlightRef.current = false;
+      syncPendingProjectRef.current = null;
+    };
+  }, [store.applySyncedProject, store.project.id, store.showToast, syncCredentials]);
+
+  useEffect(() => {
+    if (
+      !syncCredentials ||
+      syncStatus !== 'connected' ||
+      syncLease?.deviceId !== syncCredentials.deviceId
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void acquireProjectSyncLease(syncCredentials)
+        .then(setSyncLease)
+        .catch((error) => {
+          setSyncLease(null);
+          setSyncError(
+            error instanceof Error
+              ? error.message
+              : 'Se perdió el permiso de edición compartida.',
+          );
+        });
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [syncCredentials, syncLease?.deviceId, syncStatus]);
+
+  useEffect(() => {
+    if (!syncCredentials || syncCredentials.localProjectId !== store.project.id) return;
+    const timer = window.setInterval(() => {
+      void fetchProjectSyncStatus(syncCredentials)
+        .then((status) => {
+          setSyncLease(status.lease);
+          if (status.snapshot.revision <= syncRevisionRef.current) return;
+          syncRevisionRef.current = status.snapshot.revision;
+          void store
+            .applySyncedProject(status.snapshot.project, syncCredentials.localProjectId)
+            .catch((error) => {
+              const message =
+                error instanceof Error
+                  ? error.message
+                  : 'No se pudo aplicar el proyecto remoto.';
+              setSyncError(message);
+              store.showToast(message);
+            });
+        })
+        .catch((error) => {
+          setSyncError(
+            error instanceof Error
+              ? error.message
+              : 'No se pudo consultar la sesión de sincronización.',
+          );
+        });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [store.applySyncedProject, store.project.id, store.showToast, syncCredentials]);
+
+  useEffect(() => {
+    const isReadOnly =
+      syncCredentials?.localProjectId === store.project.id &&
+      activeView !== 'gallery' &&
+      (syncStatus !== 'connected' ||
+        syncLease?.deviceId !== syncCredentials.deviceId);
+    if (!isReadOnly) return;
+    const preventEditorShortcuts = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', preventEditorShortcuts, true);
+    return () => window.removeEventListener('keydown', preventEditorShortcuts, true);
+  }, [
+    activeView,
+    store.project.id,
+    syncCredentials,
+    syncLease?.deviceId,
+    syncStatus,
+  ]);
+
+  useEffect(() => {
+    if (
+      !syncCredentials ||
+      syncCredentials.localProjectId !== store.project.id ||
+      syncStatus !== 'connected' ||
+      syncLease?.deviceId !== syncCredentials.deviceId ||
+      !store.hasUnsavedChanges
+    ) {
+      return;
+    }
+    if (syncSaveInFlightRef.current) {
+      syncPendingProjectRef.current = store.project;
+      return;
+    }
+    const connection = syncConnectionRef.current;
+    if (!connection) return;
+    const snapshot = store.project;
+    const timer = window.setTimeout(() => {
+      if (syncConnectionRef.current !== connection) return;
+      const sent = connection.sendSnapshot(syncRevisionRef.current, snapshot);
+      if (sent) {
+        syncSaveInFlightRef.current = true;
+        syncSentProjectRef.current = snapshot;
+        if (syncError) setSyncError(null);
+      } else {
+        setSyncError('El cambio queda guardado localmente y se enviará al reconectar.');
+      }
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [
+    store.hasUnsavedChanges,
+    store.project,
+    syncCredentials,
+    syncLease?.deviceId,
+    syncStatus,
+    syncError,
+  ]);
 
   const handleOpenConnectedDevices = useCallback(() => {
     setConnectedDevicesOpen(true);
@@ -1125,6 +1493,15 @@ export default function App() {
       }
     },
     [activeView, enterModelerWithResetCamera, handleChangeWorkspace, store],
+  );
+
+  const handleJoinProjectSync = useCallback(
+    async (incoming: ProjectData): Promise<ProjectData | null> => {
+      const imported = await store.importSyncedProject(incoming);
+      if (imported) handleLaunchAppFromEcosystem('modeler');
+      return imported;
+    },
+    [handleLaunchAppFromEcosystem, store.importSyncedProject],
   );
 
   /** "Compartir con LOOPA Ecosystem": save, then open the same project in another app. */
@@ -1279,7 +1656,8 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+        (target.isContentEditable ||
+          target.closest('input, textarea, select, [contenteditable="true"]'))
       ) {
         return;
       }
@@ -1960,6 +2338,10 @@ export default function App() {
               objectTransform={uvTargetObject?.transform}
               materialAsset={uvTargetMaterialAsset}
               materials={store.materials}
+              materialBackgroundMode={store.settings.materialBackgroundMode}
+              materialBackgroundColor={store.settings.materialBackgroundColor}
+              materialEnvironmentRotation={store.settings.materialEnvironmentRotation}
+              materialEnvironmentIntensity={store.settings.materialEnvironmentIntensity}
               objectPrimaryMaterialId={uvTargetObject?.materialId ?? null}
               onCreateMaterial={store.createMaterial}
               onUpdateMaterial={store.updateMaterial}
@@ -2050,30 +2432,6 @@ export default function App() {
                       nodeWorkspaceRef.current?.removeSelectedNodes(),
                     onOpenAddNode: () =>
                       nodeWorkspaceRef.current?.openAddNodePopup(),
-                    onLoadDemo: (demo) => {
-                      const nextGraph = getDemoProceduralGraph(demo);
-                      if (
-                        store.selectedObject &&
-                        store.selectedObject.objectType === 'mesh' &&
-                        store.selectedObject.proceduralNodeGraph
-                      ) {
-                        store.updateObjectProceduralGraph(
-                          store.selectedObject.id,
-                          nextGraph,
-                          true,
-                        );
-                      } else {
-                        store.createProceduralObject(
-                          nextGraph,
-                          'Geometría Procedural',
-                        );
-                      }
-                    },
-                    onCreateProceduralObject: () =>
-                      store.createProceduralObject(
-                        createDefaultProceduralGraph(),
-                        'Geometría Procedural',
-                      ),
                   }
                 : undefined
             }
@@ -2175,6 +2533,7 @@ export default function App() {
             onSetMultiresLevel={store.setMultiresLevel}
             onRunVoxelRemesh={store.runObjectVoxelRemesh}
             onDuplicateObject={store.duplicateSelectedObject}
+            onDuplicateSelectedComponents={store.duplicateSelectedEditComponents}
             onApplyObjectTransform={store.applyObjectTransform}
             onCenterObjectOrigin={store.centerObjectOrigin}
             onSeparateSelectedGeometry={store.separateSelectedGeometry}
@@ -2288,6 +2647,7 @@ export default function App() {
               projection={store.projection}
               cameraRotationLocked={store.cameraRotationLocked}
               settings={store.settings}
+              onUpdateSettings={store.updateSettings}
               meshRevision={store.meshRevision}
               toastMessage={null}
               screenShiftActive={store.screenShiftActive}
@@ -2307,6 +2667,7 @@ export default function App() {
               onSelectObject={store.selectObject}
               onBoxSelectObjects={store.selectObjectsFromBox}
               onSelectComponent={store.selectComponentFromViewport}
+              onSelectConnectedComponent={store.selectConnectedEditComponents}
               onBoxSelectComponents={store.selectComponentsFromBox}
               onPickLoopCutEdge={store.pickLoopCutEdge}
               onTwoFingerUndo={() => store.undo(true)}
@@ -2437,6 +2798,7 @@ export default function App() {
           projection={store.projection}
           cameraRotationLocked={store.cameraRotationLocked}
           settings={store.settings}
+          onUpdateSettings={store.updateSettings}
           meshRevision={store.meshRevision}
           toastMessage={store.toastMessage}
           screenShiftActive={store.screenShiftActive}
@@ -2456,6 +2818,7 @@ export default function App() {
           onSelectObject={store.selectObject}
           onBoxSelectObjects={store.selectObjectsFromBox}
           onSelectComponent={store.selectComponentFromViewport}
+          onSelectConnectedComponent={store.selectConnectedEditComponents}
           onBoxSelectComponents={store.selectComponentsFromBox}
           onPickLoopCutEdge={store.pickLoopCutEdge}
           onTwoFingerUndo={() => store.undo(true)}
@@ -2749,6 +3112,7 @@ export default function App() {
           activeProjectId={store.project.id}
           onOpenProject={handleOpenProjectFromGallery}
           onCreateProjectModal={() => setProjectModalMode('create')}
+          onSyncProject={() => setProjectSyncOpen(true)}
           onRenameProject={(id, name) => {
             void store.renameProjectById(id, name);
           }}
@@ -2864,6 +3228,7 @@ export default function App() {
       {settingsModalTab && (
         <SettingsModal
           settings={store.settings}
+          onUpdateSettings={store.updateSettings}
           sceneStats={sceneStats}
           initialTab={settingsModalTab}
           timelapseProjectBytes={store.timelapseMeta?.totalEstimatedBytes ?? 0}
@@ -2877,7 +3242,6 @@ export default function App() {
               name: store.project.name,
             });
           }}
-          onUpdateSettings={store.updateSettings}
           onUpdateTouchSettings={store.updateTouchSettings}
           onUpdateTouchModifier={store.updateTouchModifier}
           onUpdateRadialSlot={store.updateRadialScopeSlot}
@@ -3023,6 +3387,111 @@ export default function App() {
           void companionBridge.disconnectAllDevices();
         }}
       />
+
+      {projectSyncOpen && (
+        <ProjectSyncModal
+          project={store.project}
+          onClose={() => setProjectSyncOpen(false)}
+          onSessionReady={(credentials) => {
+            syncRevisionRef.current = credentials.revision ?? 0;
+            setSyncCredentials(credentials);
+            setSyncError(null);
+          }}
+          onJoinProject={handleJoinProjectSync}
+        />
+      )}
+
+      {syncCredentials?.localProjectId === store.project.id &&
+        activeView !== 'gallery' &&
+        (syncStatus !== 'connected' ||
+          syncLease?.deviceId !== syncCredentials.deviceId) && (
+          <div
+            className="fixed bottom-3 left-3 z-[90] flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-2 rounded-xl border border-border bg-surface/95 px-3 py-2 text-[11px] shadow-lg"
+            role="status"
+            aria-live="polite"
+          >
+            <span className="font-semibold text-muted-foreground">
+              {syncStatus !== 'connected'
+                ? 'Reconectando proyecto…'
+                : syncLease && syncLease.expiresAt > Date.now()
+                  ? `Edición en ${syncLease.deviceName}`
+                  : 'Proyecto compartido'}
+            </span>
+            <button
+              type="button"
+              onClick={() => window.location.assign('/companion')}
+              className="rounded-lg bg-accent px-2.5 py-1.5 font-semibold text-foreground hover:bg-accent/80"
+            >
+              Visor 3D y herramientas
+            </button>
+            {syncStatus === 'connected' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const takeover = Boolean(syncLease && syncLease.expiresAt > Date.now());
+                  if (
+                    takeover &&
+                    !window.confirm(
+                      `${syncLease?.deviceName ?? 'El otro dispositivo'} dejará de editar este proyecto. ¿Quieres cambiar el control a este dispositivo?`,
+                    )
+                  ) {
+                    return;
+                  }
+                  void acquireProjectSyncLease(syncCredentials, takeover)
+                    .then((lease) => {
+                      setSyncLease(lease);
+                      setSyncError(null);
+                    })
+                    .catch((error) => {
+                      const message =
+                        error instanceof Error
+                          ? error.message
+                          : 'No se pudo tomar el control de edición.';
+                      setSyncError(message);
+                      store.showToast(message);
+                    });
+                }}
+                className="rounded-lg border border-border px-2.5 py-1.5 font-semibold text-muted-foreground hover:bg-accent"
+              >
+                {syncLease && syncLease.expiresAt > Date.now()
+                  ? 'Cambiar editor'
+                  : 'Editar aquí'}
+              </button>
+            )}
+            {syncError && (
+              <span className="w-full text-[10px] text-destructive">{syncError}</span>
+            )}
+          </div>
+        )}
+
+      {syncCredentials?.localProjectId === store.project.id &&
+        syncStatus === 'connected' &&
+        syncLease?.deviceId === syncCredentials.deviceId && (
+          <div className="fixed bottom-3 right-3 z-[90] flex items-center gap-3 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-[11px] shadow-lg">
+            <span className="font-semibold text-primary">
+              {store.hasUnsavedChanges ? 'Sincronizando cambios…' : 'Editando proyecto sincronizado'}
+            </span>
+            <button
+              type="button"
+              disabled={store.hasUnsavedChanges}
+              onClick={() => {
+                void releaseProjectSyncLease(syncCredentials)
+                  .then(() => setSyncLease(null))
+                  .catch((error) => {
+                    const message =
+                      error instanceof Error
+                        ? error.message
+                        : 'No se pudo ceder el control de edición.';
+                    setSyncError(message);
+                    store.showToast(message);
+                  });
+              }}
+              className="rounded-lg bg-accent px-2 py-1 font-semibold text-foreground hover:bg-accent/80 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Ceder edición
+            </button>
+          </div>
+        )}
 
       <OfflineIndicator />
     </div>

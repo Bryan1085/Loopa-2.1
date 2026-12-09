@@ -79,6 +79,18 @@ export const MATERIAL_NODE_DEFINITIONS: MaterialNodeDefinition[] = [
     outputs: [socket("emission", "Emission", "shader")],
   },
   {
+    id: "bloom",
+    label: "Bloom",
+    category: "shader",
+    inputs: [
+      socket("shader", "Shader", "shader"),
+      socket("strength", "Strength", "float"),
+      socket("radius", "Radius", "float"),
+      socket("threshold", "Threshold", "float"),
+    ],
+    outputs: [socket("shader", "Shader", "shader")],
+  },
+  {
     id: "image_texture",
     label: "Image Texture",
     category: "texture",
@@ -343,6 +355,9 @@ export interface EvaluatedMaterialSurface {
   emissionColor: string;
   emissionTextureUrl?: string;
   emissionIntensity: number;
+  bloomStrength?: number;
+  bloomRadius?: number;
+  bloomThreshold?: number;
 }
 
 export type MaterialOutputStatus = "connected" | "disconnected" | "missing_output" | "invalid";
@@ -371,6 +386,9 @@ export const NODE_NUMERIC_PARAM_SPECS: Record<string, NodeNumericParamSpec> = {
   "principled_bsdf.ior": { min: 1, max: 2.5, step: 0.01, decimals: 2, clampMin: 1, clampMax: 2.5 },
   "principled_bsdf.specular": { min: 0, max: 1, step: 0.01, decimals: 2, clampMin: 0, clampMax: 1 },
   "principled_bsdf.emissionStrength": { min: 0, max: 20, step: 0.1, decimals: 2, clampMin: 0 },
+  "bloom.strength": { min: 0, max: 3, step: 0.05, decimals: 2, clampMin: 0, clampMax: 3 },
+  "bloom.radius": { min: 0, max: 1, step: 0.02, decimals: 2, clampMin: 0, clampMax: 1 },
+  "bloom.threshold": { min: 0, max: 5, step: 0.05, decimals: 2, clampMin: 0, clampMax: 5 },
   "principled_bsdf.ao": { min: 0, max: 2, step: 0.05, decimals: 2, clampMin: 0, clampMax: 2 },
   "principled_bsdf.displacement": { min: 0, max: 0.5, step: 0.01, decimals: 2, clampMin: 0, clampMax: 1 },
   "emission.strength": { min: 0, max: 25, step: 0.1, decimals: 2, clampMin: 0 },
@@ -448,6 +466,9 @@ export function createDefaultMaterialNodeGraph(
     | "opacity"
     | "emissiveColor"
     | "emissiveIntensity"
+    | "bloomStrength"
+    | "bloomRadius"
+    | "bloomThreshold"
     | "textureName"
     | "textureDataUrl"
   >,
@@ -612,6 +633,9 @@ export function syncMaterialFieldsToNodeGraph(
     | "opacity"
     | "emissiveColor"
     | "emissiveIntensity"
+    | "bloomStrength"
+    | "bloomRadius"
+    | "bloomThreshold"
     | "textureName"
     | "textureDataUrl"
   >,
@@ -1089,6 +1113,9 @@ export function evaluateMaterialNodeGraph(
     | "opacity"
     | "emissiveColor"
     | "emissiveIntensity"
+    | "bloomStrength"
+    | "bloomRadius"
+    | "bloomThreshold"
     | "textureName"
     | "textureDataUrl"
   >,
@@ -1106,6 +1133,9 @@ export function evaluateMaterialNodeGraph(
     specular: 0.5,
     emissionColor: fallback.emissiveColor ?? "#000000",
     emissionIntensity: fallback.emissiveIntensity ?? 0,
+    bloomStrength: fallback.bloomStrength ?? 0,
+    bloomRadius: fallback.bloomRadius ?? 0.4,
+    bloomThreshold: fallback.bloomThreshold ?? 1,
   };
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
   const outputNode = graph.nodes.find((node) => node.type === "material_output");
@@ -1114,12 +1144,26 @@ export function evaluateMaterialNodeGraph(
         (link) => link.toNodeId === outputNode.id && link.toSocket === "surface",
       )
     : undefined;
-  const surfaceShader = outputLink ? nodes.get(outputLink.fromNodeId) : undefined;
+  let surfaceShader = outputLink ? nodes.get(outputLink.fromNodeId) : undefined;
+  let bloomNode: MaterialNode | undefined;
+  let hasInvalidBloomInput = false;
+  while (surfaceShader?.type === "bloom") {
+    bloomNode ??= surfaceShader;
+    const shaderInput = graph.links.find(
+      (link) => link.toNodeId === surfaceShader!.id && link.toSocket === "shader",
+    );
+    if (!shaderInput) {
+      hasInvalidBloomInput = true;
+      break;
+    }
+    surfaceShader = nodes.get(shaderInput.fromNodeId);
+  }
   const outputStatus: MaterialOutputStatus = !outputNode
     ? "missing_output"
     : !outputLink || !surfaceShader
       ? "disconnected"
-      : surfaceShader.type !== "principled_bsdf" && surfaceShader.type !== "emission"
+      : hasInvalidBloomInput ||
+          (surfaceShader.type !== "principled_bsdf" && surfaceShader.type !== "emission")
         ? "invalid"
         : "connected";
   const hasConnectedOutput = outputStatus === "connected";
@@ -1616,6 +1660,18 @@ export function evaluateMaterialNodeGraph(
     return asNumber(value, defaultValue);
   };
 
+  const bloomSettings = bloomNode
+    ? {
+        bloomStrength: Math.max(0, Math.min(3, scalarInput(bloomNode, "strength", 1))),
+        bloomRadius: Math.max(0, Math.min(1, scalarInput(bloomNode, "radius", 0.4))),
+        bloomThreshold: Math.max(0, Math.min(5, scalarInput(bloomNode, "threshold", 1))),
+      }
+    : {
+        bloomStrength: 0,
+        bloomRadius: 0.4,
+        bloomThreshold: 1,
+      };
+
   const clamp = (value: unknown, fallbackValue: number) =>
     Math.max(0, Math.min(1, asNumber(value, fallbackValue)));
 
@@ -1673,6 +1729,7 @@ export function evaluateMaterialNodeGraph(
         emissionColor,
         emissionTextureUrl,
         emissionIntensity,
+        ...bloomSettings,
       },
     };
   }
@@ -1878,6 +1935,7 @@ export function evaluateMaterialNodeGraph(
       emissionColor,
       emissionTextureUrl,
       emissionIntensity: evaluatedEmissionStrength,
+      ...bloomSettings,
     },
   };
 }

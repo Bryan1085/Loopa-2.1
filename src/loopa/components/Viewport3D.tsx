@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Rotate3d } from 'lucide-react';
+import { Plus, Rotate3d } from 'lucide-react';
 import { EditableMesh, Vec3 } from '../core/mesh/EditableMesh';
 import {
   DeleteActionType,
@@ -55,6 +55,7 @@ import { AxisGizmoHandle, AxisGizmoWidget } from './AxisGizmoWidget';
 import { CtrlAltOperationsMenu } from './CtrlAltOperationsMenu';
 import { CtrlShiftPrimitivesMenu } from './CtrlShiftPrimitivesMenu';
 import { EditOperatorBar } from './EditOperatorBar';
+import { PrimitiveMenu } from './PrimitiveMenu';
 import {
   ContextMenuState,
   ViewportContextMenu,
@@ -63,6 +64,7 @@ import {
   ShadingModeIcon,
   WireframeOverlayIcon,
 } from './ViewportDisplaySelector';
+import { MaterialPreviewControls } from './MaterialPreviewControls';
 
 export interface Viewport3DHandle {
   focusSelected: () => void;
@@ -89,6 +91,7 @@ interface Viewport3DProps {
   projection: CameraProjection;
   cameraRotationLocked?: boolean;
   settings: ModelerSettings;
+  onUpdateSettings?: (patch: Partial<ModelerSettings>) => void;
   meshRevision: number;
   toastMessage: string | null;
   screenShiftActive: boolean;
@@ -113,6 +116,7 @@ interface Viewport3DProps {
     addOnly?: boolean,
     ctrl?: boolean,
   ) => void;
+  onSelectConnectedComponent?: (componentId: string) => void;
   onBoxSelectComponents?: (ids: string[], additive: boolean) => void;
   onPickLoopCutEdge: (edgeId: string | null) => void;
   onTwoFingerUndo: () => void;
@@ -228,6 +232,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       projection,
       cameraRotationLocked = false,
       settings,
+      onUpdateSettings,
       meshRevision,
       toastMessage,
       screenShiftActive,
@@ -247,6 +252,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       onSelectObject,
       onBoxSelectObjects,
       onSelectComponent,
+      onSelectConnectedComponent,
       onBoxSelectComponents,
       onPickLoopCutEdge,
       onTwoFingerUndo,
@@ -342,6 +348,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       useState<TouchModifierState>(EMPTY_MODIFIER_STATE);
     const [loopCutSlideActive, setLoopCutSlideActive] = useState(false);
     const [trackballActive, setTrackballActive] = useState(false);
+    const [showPrimitiveMenu, setShowPrimitiveMenu] = useState(false);
     const [modalStatus, setModalStatus] = useState<ModalTransformStatus | null>(
       null,
     );
@@ -525,6 +532,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     },
     [
       onSelectComponent,
+      onSelectConnectedComponent,
       onSelectObject,
       screenShiftActive,
       selectedComponentIds,
@@ -563,6 +571,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     onSelectObject,
     onBoxSelectObjects,
     onSelectComponent,
+    onSelectConnectedComponent,
     onBoxSelectComponents,
     onPickLoopCutEdge,
     onLoopCutSlideDelta: handleLoopCutSlideDelta,
@@ -590,6 +599,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     onSelectObject,
     onBoxSelectObjects,
     onSelectComponent,
+    onSelectConnectedComponent,
     onBoxSelectComponents,
     onPickLoopCutEdge,
     onLoopCutSlideDelta: handleLoopCutSlideDelta,
@@ -627,6 +637,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           callbacksRef.current.onBoxSelectObjects?.(ids, additive),
         onSelectComponent: (id, additive, addOnly, ctrl) =>
           callbacksRef.current.onSelectComponent(id, additive, addOnly, ctrl),
+        onSelectConnectedComponent: (componentId) =>
+          callbacksRef.current.onSelectConnectedComponent?.(componentId),
         onBoxSelectComponents: (ids, additive) =>
           callbacksRef.current.onBoxSelectComponents?.(ids, additive),
         onBoxSelectOverlayChange: (overlay) => setBoxOverlay(overlay),
@@ -826,8 +838,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
   const isCleanBlack = Boolean(settings.cleanBlackViewport);
   const bgColorClass = isCleanBlack
     ? 'bg-black'
-    : viewportProfile === 'materials'
-      ? 'bg-[#15181e]'
+    : viewportProfile === 'materials' || settings.displayMode === 'material'
+      ? settings.materialBackgroundMode === 'transparent'
+        ? 'bg-transparent'
+        : 'bg-[#15181e]'
       : 'bg-[#1d1f24]';
 
   return (
@@ -860,6 +874,38 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }}
           className="w-full h-full"
         />
+
+        {(workMode === 'object' || workMode === 'edit') && (
+          <div
+            className={`absolute top-3 ${
+              reserveTopLeftCorner || reserveTopLeftWrench
+                ? 'left-[196px]'
+                : 'left-3'
+            } z-30`}
+            onPointerDown={(event) => event.stopPropagation()}
+            onWheel={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              data-testid="viewport-add-primitive"
+              aria-label="Agregar primitiva"
+              aria-expanded={showPrimitiveMenu}
+              title="Agregar primitiva"
+              onClick={() => setShowPrimitiveMenu((open) => !open)}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#3b4655] bg-[#171b22]/95 text-[#cbd5e1] shadow-lg backdrop-blur-sm hover:border-[#5ecd6e] hover:text-[#5ecd6e]"
+            >
+              <Plus className="h-5 w-5" />
+            </button>
+            {showPrimitiveMenu && (
+              <div className="absolute left-0 top-full mt-2">
+                <PrimitiveMenu
+                  onAddPrimitive={onAddPrimitive}
+                  onClose={() => setShowPrimitiveMenu(false)}
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Double-Tap + Drag Rectangular Box Selection Overlay */}
         {boxOverlay && (
@@ -905,6 +951,29 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               </span>
             </div>
           </div>
+        )}
+
+        {(viewportProfile === 'materials' || settings.displayMode === 'material') &&
+          onUpdateSettings && (
+          <MaterialPreviewControls
+            className="top-3 right-[130px]"
+            backgroundMode={settings.materialBackgroundMode ?? 'default'}
+            backgroundColor={settings.materialBackgroundColor ?? '#15181e'}
+            environmentRotation={settings.materialEnvironmentRotation ?? 0}
+            environmentIntensity={settings.materialEnvironmentIntensity ?? 1}
+            onChangeBackgroundMode={(materialBackgroundMode) =>
+              onUpdateSettings({ materialBackgroundMode })
+            }
+            onChangeBackgroundColor={(materialBackgroundColor) =>
+              onUpdateSettings({ materialBackgroundColor })
+            }
+            onChangeEnvironmentRotation={(materialEnvironmentRotation) =>
+              onUpdateSettings({ materialEnvironmentRotation })
+            }
+            onChangeEnvironmentIntensity={(materialEnvironmentIntensity) =>
+              onUpdateSettings({ materialEnvironmentIntensity })
+            }
+          />
         )}
 
         {/* Top-Right: Interactive Z-Up Orientation Gizmo & Camera Rotation Lock */}
