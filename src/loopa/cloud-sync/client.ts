@@ -26,6 +26,18 @@ export interface JoinedProjectSync {
   lease: ProjectSyncLease | null;
 }
 
+export interface ProjectSyncCompanionLink {
+  sessionId: string;
+  hostSecret: string;
+  hostName: string;
+}
+
+export interface JoinedProjectCompanion {
+  sessionId: string;
+  token: string;
+  hostName: string;
+}
+
 export interface ProjectSyncStatus {
   snapshot: ProjectSyncSnapshot;
   lease: ProjectSyncLease | null;
@@ -124,6 +136,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 export async function createProjectSyncSession(
   project: ProjectData,
   deviceName: string,
+  companionLink: ProjectSyncCompanionLink,
 ): Promise<ProjectSyncCredentials> {
   const result = await requestJson<{
     sessionId: string;
@@ -136,13 +149,42 @@ export async function createProjectSyncSession(
   }>('/api/project-sync/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project, deviceName }),
+    body: JSON.stringify({ project, deviceName, companionLink }),
   });
   return {
     ...result,
     localProjectId: project.id,
     revision: result.snapshot.revision,
   };
+}
+
+export async function linkProjectSyncCompanion(
+  credentials: ProjectSyncCredentials,
+  companionLink: ProjectSyncCompanionLink,
+): Promise<void> {
+  await requestJson<{ ok: boolean }>(
+    `/api/project-sync/sessions/${encodeURIComponent(credentials.sessionId)}/companion`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-loopa-sync-owner-token': credentials.ownerToken ?? '',
+      },
+      body: JSON.stringify(companionLink),
+    },
+  );
+}
+
+export async function joinProjectCompanion(
+  joinCode: string,
+): Promise<JoinedProjectCompanion> {
+  return requestJson<JoinedProjectCompanion>('/api/project-sync/sessions/join-companion', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      joinCode: joinCode.toUpperCase().replace(/-/g, ''),
+    }),
+  });
 }
 
 export async function joinProjectSyncSession(

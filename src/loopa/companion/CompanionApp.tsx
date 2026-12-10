@@ -277,7 +277,13 @@ function getCollectionDepth(
 }
 
 export default function CompanionApp() {
-  const [status, setStatus] = useState<CompanionConnectionStatus>('disconnected');
+  const [status, setStatus] = useState<CompanionConnectionStatus>(() => {
+    if (typeof window === 'undefined') return 'disconnected';
+    const params = new URLSearchParams(window.location.search);
+    return params.has('session') && params.has('token')
+      ? 'connecting'
+      : 'disconnected';
+  });
   const [snapshot, setSnapshot] = useState<CompanionProjectSnapshot | null>(null);
   const [hostName, setHostName] = useState<string>('LOOPA 2.1');
   const [visiblePanelsByApp, setVisiblePanelsByApp] = useState<
@@ -668,6 +674,30 @@ export default function CompanionApp() {
     clientRef.current?.connect(saved);
   };
 
+  if (status === 'connecting' && !errorMsg) {
+    return (
+      <div
+        data-testid="companion-connecting-screen"
+        className="min-h-screen bg-[#111317] text-[#e4e6eb] flex flex-col items-center justify-center p-4"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="flex flex-col items-center gap-4 rounded-2xl border border-[#2d323d] bg-[#181a1f] p-8 text-center shadow-2xl">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#5ecd6e]/40 bg-[#121418]">
+            <LoopaSymbol size={28} />
+          </div>
+          <Loader2 className="h-6 w-6 animate-spin text-[#5ecd6e]" />
+          <div>
+            <h1 className="text-sm font-bold text-white">LOOPA Companion</h1>
+            <p className="mt-1 text-xs text-[#9ca3af]">
+              Conectando con {hostName}…
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Pairing / Connect view when not yet connected with snapshot
   if (status !== 'connected' && status !== 'reconnecting') {
     return (
@@ -822,7 +852,7 @@ export default function CompanionApp() {
           )}
 
           <p className="text-[11px] text-[#7c8391] text-center leading-relaxed">
-            En el dispositivo principal abre <strong className="text-[#cbd5e1]">Suite → Dispositivos conectados</strong> y escanea su QR. Ambos dispositivos deben estar en la misma red Wi-Fi.
+            En el dispositivo principal abre <strong className="text-[#cbd5e1]">Suite → LOOPA Companion</strong> para vincular el control remoto. Para sincronizar proyectos, usa el botón de sincronización de la galería.
           </p>
         </div>
       </div>
@@ -1570,7 +1600,7 @@ export default function CompanionApp() {
                   <CompanionViewport
                     objects={snapshot.objects}
                     selectedObjectId={snapshot.toolState.selectedObjectId}
-                    backgroundColor={snapshot.viewportBackgroundColor}
+                    backgroundColor={snapshot.viewportBackgroundColor ?? '#1d1f24'}
                     backgroundMode={snapshot.materialBackgroundMode ?? 'default'}
                     displayMode={snapshot.toolState.displayMode}
                     showGrid={snapshot.toolState.showGrid}

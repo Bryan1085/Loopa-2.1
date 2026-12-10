@@ -188,7 +188,7 @@ export interface UseCompanionBridgeResult {
   devices: CompanionDeviceInfo[];
   connectedDevicesCount: number;
   isLoadingPairing: boolean;
-  startOrRefreshPairing: () => Promise<void>;
+  startOrRefreshPairing: () => Promise<CompanionPairingInfo | null>;
   disconnectDevice: (deviceId: string) => Promise<void>;
   disconnectAllDevices: () => Promise<void>;
 }
@@ -1437,7 +1437,7 @@ export function useCompanionBridge(
           setPairing(nextInfo);
           setDevices([]);
           connectHostWebSocket(nextInfo.sessionId, nextInfo.hostSecret);
-          return;
+          return nextInfo;
         }
         const errBody = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(errBody.error || 'No se pudo generar el código QR.');
@@ -1476,6 +1476,7 @@ export function useCompanionBridge(
       ) {
         connectHostWebSocket(sessionId, hostSecret);
       }
+      return nextInfo;
     } catch (err) {
       setStatus('error');
       setError(
@@ -1483,6 +1484,7 @@ export function useCompanionBridge(
           ? err.message
           : 'Error inesperado al crear emparejamiento.',
       );
+      return null;
     } finally {
       if (isMountedRef.current) {
         setIsLoadingPairing(false);

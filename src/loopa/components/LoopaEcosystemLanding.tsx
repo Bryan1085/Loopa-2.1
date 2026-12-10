@@ -173,7 +173,7 @@ export function LoopaEcosystemLanding({
             onClick={onSyncProject}
             className="flex items-center gap-1.5 rounded-xl border border-border bg-surface-raised px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-accent"
           >
-            <Link2 className="h-4 w-4" /> Sincronizar proyecto activo
+            <Link2 className="h-4 w-4" /> Sincronizar con otro dispositivo
           </button>
           <button
             onClick={onCreateProjectModal}

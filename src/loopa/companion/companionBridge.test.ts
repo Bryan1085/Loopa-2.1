@@ -300,6 +300,17 @@ describe('LOOPA Companion Bridge 1.0 protocol & WebSocket server', () => {
     expect(pairingData.token).toBeTruthy();
     expect(pairingData.shortCode.length).toBe(6);
 
+    const companionToken = await bridge.createPairingForSession(
+      pairingData.sessionId,
+      pairingData.hostSecret,
+    );
+    expect(companionToken.sessionId).toBe(pairingData.sessionId);
+    expect(companionToken.hostName).toBe('LOOPA iPad Test');
+    expect(companionToken.token).not.toBe(pairingData.token);
+    await expect(
+      bridge.createPairingForSession(pairingData.sessionId, 'invalid-host-secret'),
+    ).rejects.toThrow('La sesión Companion principal no está disponible.');
+
     // 2. Unauthorized /devices request without host secret must fail (403)
     const unauthDevicesRes = await fetch(
       `${baseUrl}/api/companion/sessions/${pairingData.sessionId}/devices`,

@@ -21,6 +21,7 @@ import {
   Grid3X3,
   Image as ImageIcon,
   Layers,
+  Link2,
   Loader2,
   Lock,
   PanelRight,
@@ -121,6 +122,7 @@ interface TopBarProps {
   activeAppId?: LoopaAppId;
   connectedCompanionCount?: number;
   onOpenConnectedDevices?: () => void;
+  onSyncProject?: () => void;
 }
 
 const CAMERA_VIEW_PRESETS: {
@@ -187,6 +189,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   pwaInstallButton,
   connectedCompanionCount = 0,
   onOpenConnectedDevices,
+  onSyncProject,
 }) => {
   const [openMenu, setOpenMenu] = useState<{
     key: TopMenuKey;
@@ -462,28 +465,20 @@ export const TopBar: React.FC<TopBarProps> = ({
               </span>
             </button>
 
-            {onOpenConnectedDevices && (
+            {onSyncProject && (
               <button
                 type="button"
-                data-testid="topbar-connected-devices-btn"
+                data-testid="topbar-project-sync-btn"
+                aria-label="Sincronizar proyecto"
                 onClick={() => {
                   setOpenMenu(null);
-                  onOpenConnectedDevices();
+                  onSyncProject();
                 }}
-                title="Dispositivos conectados — Emparejar LOOPA Companion"
-                className={`min-h-[36px] px-2.5 rounded-md border text-[11px] font-semibold flex items-center gap-1.5 transition-colors touch-manipulation ${
-                  connectedCompanionCount > 0
-                    ? 'border-[#5ecd6e]/65 bg-[#16261a] hover:bg-[#1e3524] text-[#5ecd6e]'
-                    : 'border-[#323640] bg-[#22252d] hover:bg-[#2c3039] text-[#cbd5e1] hover:text-white'
-                }`}
+                title="Sincronizar este proyecto con otro dispositivo"
+                className="min-h-[36px] px-2.5 rounded-md border border-[#5ecd6e]/65 bg-[#16261a] hover:bg-[#1e3524] text-[#5ecd6e] text-[11px] font-semibold flex items-center gap-1.5 transition-colors touch-manipulation"
               >
-                <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden xl:inline">Dispositivos</span>
-                {connectedCompanionCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded bg-[#5ecd6e] text-[#111317] text-[10px] font-bold">
-                    {connectedCompanionCount}
-                  </span>
-                )}
+                <Link2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">Sincronizar</span>
               </button>
             )}
 
@@ -1030,11 +1025,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Smartphone className="w-4 h-4 text-[#5ecd6e] shrink-0" />
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">
-                          Dispositivos conectados
-                        </div>
+                        <div className="text-xs font-semibold truncate">LOOPA Companion</div>
                         <div className="text-[10px] text-[#8e95a2] truncate">
-                          Vincular LOOPA Companion por QR
+                          Control remoto, independiente del proyecto
                         </div>
                       </div>
                     </div>

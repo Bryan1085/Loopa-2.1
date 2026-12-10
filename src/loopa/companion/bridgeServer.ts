@@ -108,6 +108,10 @@ export interface CompanionBridgeRuntime {
   attachToServer: (httpServer: HttpServer) => WebSocketServer;
   shutdown: () => Promise<void>;
   getSessionCount: () => number;
+  createPairingForSession: (
+    sessionId: string,
+    hostSecret: string,
+  ) => Promise<{ sessionId: string; token: string; hostName: string }>;
 }
 
 function generateCryptoToken(bytes = 24): string {
@@ -451,6 +455,22 @@ export function createCompanionBridgeServer(): CompanionBridgeRuntime {
       );
     }
     return record;
+  };
+
+  const createPairingForSession = async (
+    sessionId: string,
+    hostSecret: string,
+  ): Promise<{ sessionId: string; token: string; hostName: string }> => {
+    const session = await loadSession(sessionId);
+    if (!session || !safeEqualSecret(session.hostSecret, hostSecret)) {
+      throw new Error('La sesión Companion principal no está disponible.');
+    }
+    const pairing = await issuePairingTokenForSession(session);
+    return {
+      sessionId: session.sessionId,
+      token: pairing.token,
+      hostName: session.hostName,
+    };
   };
 
   const getPairingRecord = async (token: string): Promise<PairingTokenRecord | null> => {
@@ -1403,5 +1423,6 @@ export function createCompanionBridgeServer(): CompanionBridgeRuntime {
     attachToServer,
     shutdown,
     getSessionCount: () => sessions.size,
+    createPairingForSession,
   };
 }

@@ -173,7 +173,7 @@ export interface CompanionProjectSnapshot {
   collections: CompanionCollectionSummary[];
   objects: CompanionObjectSummary[];
   materials: Array<{ id: string; name: string; baseColor: string }>;
-  viewportBackgroundColor: string;
+  viewportBackgroundColor?: string;
   materialBackgroundMode?: 'default' | 'color' | 'transparent';
   materialBackgroundColor?: string;
   materialEnvironmentRotation?: number;

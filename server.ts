@@ -38,7 +38,9 @@ export async function createLoopaServer(): Promise<ReturnType<typeof createHttpS
   });
 
   const companionBridge = createCompanionBridgeServer();
-  const projectSync = createProjectSyncServer();
+  const projectSync = createProjectSyncServer({
+    createCompanionPairing: companionBridge.createPairingForSession,
+  });
   await Promise.all([companionBridge.ready, projectSync.ready]);
   app.use('/api/companion', companionBridge.router);
   app.use('/api/project-sync', projectSync.router);

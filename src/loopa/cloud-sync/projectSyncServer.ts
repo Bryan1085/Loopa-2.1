@@ -38,6 +38,12 @@ interface DeviceRecord {
   socket: WebSocket | null;
 }
 
+interface CompanionSessionLink {
+  sessionId: string;
+  hostSecret: string;
+  hostName: string;
+}
+
 interface SyncSession {
   id: string;
   ownerTokenHash: string;
@@ -47,6 +53,7 @@ interface SyncSession {
   snapshot: ProjectSyncSnapshot;
   devices: Map<string, DeviceRecord>;
   lease: ProjectSyncLease | null;
+  companionLink?: CompanionSessionLink | null;
 }
 
 interface SocketContext {
@@ -76,6 +83,13 @@ export interface ProjectSyncServerRuntime {
   getSessionCount: () => number;
 }
 
+interface ProjectSyncServerOptions {
+  createCompanionPairing?: (
+    sessionId: string,
+    hostSecret: string,
+  ) => Promise<{ sessionId: string; token: string; hostName: string }>;
+}
+
 function randomToken(bytes = 32): string {
   return crypto.randomBytes(bytes).toString('base64url');
 }
@@ -91,12 +105,12 @@ function matchesToken(token: string, hash: string): boolean {
 }
 
 function generateJoinCode(): string {
-  const bytes = crypto.randomBytes(8);
+  const bytes = crypto.randomBytes(6);
   let code = '';
   for (const byte of bytes) {
     code += SHORT_CODE_ALPHABET[byte % SHORT_CODE_ALPHABET.length];
   }
-  return `${code.slice(0, 4)}-${code.slice(4)}`;
+  return code;
 }
 
 function sanitizeDeviceName(value: unknown): string {
@@ -108,7 +122,9 @@ function getSnapshotSize(project: ProjectData): number {
   return Buffer.byteLength(JSON.stringify(project), 'utf8');
 }
 
-export function createProjectSyncServer(): ProjectSyncServerRuntime {
+export function createProjectSyncServer(
+  options: ProjectSyncServerOptions = {},
+): ProjectSyncServerRuntime {
   const sessions = new Map<string, SyncSession>();
   const joinAttempts = new Map<string, { count: number; resetAt: number }>();
   const socketContexts = new WeakMap<WebSocket, SocketContext>();
@@ -354,7 +370,11 @@ export function createProjectSyncServer(): ProjectSyncServerRuntime {
     });
 
   router.post('/sessions', asyncRoute(async (req, res) => {
-    const body = req.body as { project?: unknown; deviceName?: unknown };
+    const body = req.body as {
+      project?: unknown;
+      deviceName?: unknown;
+      companionLink?: CompanionSessionLink;
+    };
     if (!isProjectData(body?.project)) {
       res.status(400).json({ error: 'El proyecto enviado no tiene un formato válido.' });
       return;
@@ -412,6 +432,13 @@ export function createProjectSyncServer(): ProjectSyncServerRuntime {
         ],
       ]),
       lease,
+      companionLink:
+        body.companionLink &&
+        typeof body.companionLink.sessionId === 'string' &&
+        typeof body.companionLink.hostSecret === 'string' &&
+        typeof body.companionLink.hostName === 'string'
+          ? body.companionLink
+          : null,
     };
     await saveSession(session);
 
@@ -425,6 +452,27 @@ export function createProjectSyncServer(): ProjectSyncServerRuntime {
       snapshot: session.snapshot,
       lease,
     });
+  }));
+
+  router.post('/sessions/:sessionId/companion', sessionRoute(async (req, res) => {
+    const session = await authenticateOwner(req, res);
+    if (!session) return;
+    const body = req.body as Partial<CompanionSessionLink> | null;
+    if (
+      typeof body?.sessionId !== 'string' ||
+      typeof body.hostSecret !== 'string' ||
+      typeof body.hostName !== 'string'
+    ) {
+      res.status(400).json({ error: 'La sesión Companion principal no es válida.' });
+      return;
+    }
+    session.companionLink = {
+      sessionId: body.sessionId,
+      hostSecret: body.hostSecret,
+      hostName: sanitizeDeviceName(body.hostName),
+    };
+    await saveSession(session);
+    res.json({ ok: true });
   }));
 
   router.post('/sessions/:sessionId/join-code', sessionRoute(async (req, res) => {
@@ -576,6 +624,59 @@ export function createProjectSyncServer(): ProjectSyncServerRuntime {
       snapshot: session.snapshot,
       lease: session.lease && session.lease.expiresAt > now ? session.lease : null,
       devices: publicDevices(session),
+    });
+  }));
+
+  router.post('/sessions/join-companion', asyncRoute(async (req, res) => {
+    if (!(await canAttemptJoin(req))) {
+      res.status(429).json({ error: 'Demasiados intentos; espera un minuto e inténtalo otra vez.' });
+      return;
+    }
+    const body = req.body as { joinCode?: unknown };
+    const joinCode =
+      typeof body?.joinCode === 'string'
+        ? body.joinCode.replace(/-/g, '').trim().toUpperCase()
+        : '';
+    const sessionId = redis
+      ? await redis.publisher.get(`loopa:project-sync:join-code:${joinCode}`)
+      : Array.from(sessions.values()).find(
+          (candidate) =>
+            candidate.joinCode.replace(/-/g, '') === joinCode &&
+            candidate.joinCodeExpiresAt > Date.now(),
+        )?.id;
+    if (!sessionId) {
+      res.status(404).json({ error: 'El código no existe o ya venció.' });
+      return;
+    }
+    const companionLink = await withSessionLock(sessionId, async () => {
+      const session = await getSession(sessionId);
+      if (
+        !session ||
+        session.joinCode.replace(/-/g, '') !== joinCode ||
+        session.joinCodeExpiresAt <= Date.now()
+      ) {
+        return null;
+      }
+      return session.companionLink ?? null;
+    });
+    if (!companionLink) {
+      res.status(409).json({
+        error: 'El dispositivo principal debe volver a abrir Sincronizar para activar Companion.',
+      });
+      return;
+    }
+    if (!options.createCompanionPairing) {
+      res.status(503).json({ error: 'La conexión Companion no está disponible en este servidor.' });
+      return;
+    }
+    const pairing = await options.createCompanionPairing(
+      companionLink.sessionId,
+      companionLink.hostSecret,
+    );
+    res.json({
+      sessionId: pairing.sessionId,
+      token: pairing.token,
+      hostName: pairing.hostName,
     });
   }));
 

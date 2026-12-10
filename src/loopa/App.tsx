@@ -206,7 +206,7 @@ export default function App() {
     useState<SettingsTabId | null>(null);
   const [aiAdvisorOpen, setAiAdvisorOpen] = useState(false);
   const [connectedDevicesOpen, setConnectedDevicesOpen] = useState(false);
-  const [projectSyncOpen, setProjectSyncOpen] = useState(false);
+  const [projectSyncMode, setProjectSyncMode] = useState<'host' | 'join' | null>(null);
   const [syncCredentials, setSyncCredentials] =
     useState<ProjectSyncCredentials | null>(null);
   const [syncLease, setSyncLease] = useState<ProjectSyncLease | null>(null);
@@ -1495,15 +1495,6 @@ export default function App() {
     [activeView, enterModelerWithResetCamera, handleChangeWorkspace, store],
   );
 
-  const handleJoinProjectSync = useCallback(
-    async (incoming: ProjectData): Promise<ProjectData | null> => {
-      const imported = await store.importSyncedProject(incoming);
-      if (imported) handleLaunchAppFromEcosystem('modeler');
-      return imported;
-    },
-    [handleLaunchAppFromEcosystem, store.importSyncedProject],
-  );
-
   /** "Compartir con LOOPA Ecosystem": save, then open the same project in another app. */
   const handleShareWithEcosystem = useCallback(
     async (target: LoopaAppId): Promise<boolean> => {
@@ -2299,6 +2290,7 @@ export default function App() {
           }}
           onOpenAiAdvisor={() => setAiAdvisorOpen(true)}
           connectedCompanionCount={companionBridge.connectedDevicesCount}
+          onSyncProject={() => setProjectSyncMode('host')}
           onOpenConnectedDevices={handleOpenConnectedDevices}
           pwaInstallButton={<PWAInstallButton />}
         />
@@ -3112,7 +3104,7 @@ export default function App() {
           activeProjectId={store.project.id}
           onOpenProject={handleOpenProjectFromGallery}
           onCreateProjectModal={() => setProjectModalMode('create')}
-          onSyncProject={() => setProjectSyncOpen(true)}
+          onSyncProject={() => setProjectSyncMode('join')}
           onRenameProject={(id, name) => {
             void store.renameProjectById(id, name);
           }}
@@ -3388,16 +3380,18 @@ export default function App() {
         }}
       />
 
-      {projectSyncOpen && (
+      {projectSyncMode && (
         <ProjectSyncModal
+          key={projectSyncMode}
+          mode={projectSyncMode}
           project={store.project}
-          onClose={() => setProjectSyncOpen(false)}
+          onClose={() => setProjectSyncMode(null)}
           onSessionReady={(credentials) => {
             syncRevisionRef.current = credentials.revision ?? 0;
             setSyncCredentials(credentials);
             setSyncError(null);
           }}
-          onJoinProject={handleJoinProjectSync}
+          onEnsureCompanionPairing={companionBridge.startOrRefreshPairing}
         />
       )}
 

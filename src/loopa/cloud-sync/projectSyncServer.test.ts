@@ -1,6 +1,6 @@
 import http from 'node:http';
 import express from 'express';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { createProjectFromTemplate } from '../core/project/hierarchy';
 import { ProjectData } from '../core/project/types';
@@ -48,7 +48,12 @@ describe('Project sync server', () => {
 
   it('lets only the current editor save and broadcasts revisioned snapshots', async () => {
     const app = express();
-    const sync = createProjectSyncServer();
+    const createCompanionPairing = vi.fn(async () => ({
+      sessionId: 'companion-session',
+      token: 'one-time-device-token',
+      hostName: 'LOOPA Principal',
+    }));
+    const sync = createProjectSyncServer({ createCompanionPairing });
     app.use('/api/project-sync', sync.router);
     const server = http.createServer(app);
     const sockets = sync.attachToServer(server);
@@ -68,7 +73,15 @@ describe('Project sync server', () => {
     const createResponse = await fetch(`${baseUrl}/sessions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project, deviceName: 'Equipo principal' }),
+      body: JSON.stringify({
+        project,
+        deviceName: 'Equipo principal',
+        companionLink: {
+          sessionId: 'companion-session',
+          hostSecret: 'companion-host-secret',
+          hostName: 'LOOPA Principal',
+        },
+      }),
     });
     expect(createResponse.status).toBe(201);
     const created = (await createResponse.json()) as {
@@ -78,6 +91,23 @@ describe('Project sync server', () => {
       joinCode: string;
       snapshot: { revision: number };
     };
+    expect(created.joinCode).toMatch(/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/);
+
+    const companionJoinResponse = await fetch(`${baseUrl}/sessions/join-companion`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ joinCode: created.joinCode }),
+    });
+    expect(companionJoinResponse.status).toBe(200);
+    expect(await companionJoinResponse.json()).toEqual({
+      sessionId: 'companion-session',
+      token: 'one-time-device-token',
+      hostName: 'LOOPA Principal',
+    });
+    expect(createCompanionPairing).toHaveBeenCalledWith(
+      'companion-session',
+      'companion-host-secret',
+    );
 
     const joinResponse = await fetch(`${baseUrl}/sessions/join`, {
       method: 'POST',
